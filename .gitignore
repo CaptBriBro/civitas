@@ -1,0 +1,32 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Build artifacts
+build/
+dist/
+
+# Scratch temporary files
+scratch/*.json
+scratch/*.txt
+
+# Env & secrets
+.env
+.env.*
+!.env.example
+
+# JetBrains IDE / OS
+.idea/
+.DS_Store
+
+# Test caches
+.pytest_cache/
+
+# Node / frontend
+node_modules/
+.svelte-kit/
+
+# Local databases
+*.db

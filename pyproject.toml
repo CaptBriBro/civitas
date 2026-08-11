@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "civitas_client"
+version = "1.0.0"
+description = "Libreria Python Client e CLI per Civitas Knowledge Platform"
+authors = [{ name = "CompAI Team" }]
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "requests>=2.28.0",
+    "pydantic>=2.0.0",
+    "click>=8.0.0",
+    "tabulate>=0.9.0",
+]
+
+[project.scripts]
+civitas = "civitas_client.cli.main:cli"
