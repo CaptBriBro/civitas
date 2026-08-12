@@ -29,20 +29,64 @@ def set_sqlite_pragma(dbapi_connection, connection_record):
     cursor.close()
 
 
+def _migrate_db_schema():
+    import sqlite3
+    if not os.path.exists(sqlite_file_name):
+        return
+    try:
+        conn = sqlite3.connect(sqlite_file_name)
+        cursor = conn.cursor()
+        
+        # 1. localsettings table migration
+        cursor.execute("PRAGMA table_info(localsettings);")
+        ls_cols = [info[1] for info in cursor.fetchall()]
+        if ls_cols:
+            if "server_auth_token" not in ls_cols:
+                cursor.execute("ALTER TABLE localsettings ADD COLUMN server_auth_token TEXT;")
+            if "target_civitas_url" not in ls_cols:
+                cursor.execute("ALTER TABLE localsettings ADD COLUMN target_civitas_url TEXT DEFAULT 'http://localhost:8030';")
+            if "user_identity" not in ls_cols:
+                cursor.execute("ALTER TABLE localsettings ADD COLUMN user_identity TEXT;")
+        
+        cursor.execute("UPDATE localsettings SET id = 'default' WHERE id = 1 OR id = '1';")
+
+        # 2. cachedprompt table migration
+        cursor.execute("PRAGMA table_info(cachedprompt);")
+        cp_cols = [info[1] for info in cursor.fetchall()]
+        if cp_cols:
+            if "created_at" not in cp_cols:
+                cursor.execute("ALTER TABLE cachedprompt ADD COLUMN created_at TEXT;")
+                
+        # 3. localproposal table migration
+        cursor.execute("PRAGMA table_info(localproposal);")
+        prop_cols = [info[1] for info in cursor.fetchall()]
+        if prop_cols:
+            if "server_proposal_id" not in prop_cols:
+                cursor.execute("ALTER TABLE localproposal ADD COLUMN server_proposal_id TEXT;")
+            if "created_at" not in prop_cols:
+                cursor.execute("ALTER TABLE localproposal ADD COLUMN created_at TEXT;")
+            if "updated_at" not in prop_cols:
+                cursor.execute("ALTER TABLE localproposal ADD COLUMN updated_at TEXT;")
+
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        print(f"Migration DB schema warning: {e}")
+
 def init_db():
+    _migrate_db_schema()
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:
         # Check if LocalSettings exists
-        s = session.exec(select(LocalSettings).where(LocalSettings.id == 1)).first()
+        s = session.exec(select(LocalSettings)).first()
         if not s:
             s = LocalSettings(
-                id=1,
-                civitas_mode=settings.CIVITAS_MODE,
-                civitas_dev_url=settings.CIVITAS_DEV_SERVER,
-                civitas_remote_url=settings.CIVITAS_REMOTE_SERVER,
-                ollama_url=settings.OLLAMA_URL
+                id="default",
+                target_civitas_url=getattr(settings, "CIVITAS_DEV_SERVER", "http://localhost:8030"),
+                ollama_url=getattr(settings, "OLLAMA_URL", "http://localhost:11434")
             )
             session.add(s)
+            session.commit()
 
         # Seed initial default prompts if empty
         prompts = session.exec(select(CachedPrompt)).all()

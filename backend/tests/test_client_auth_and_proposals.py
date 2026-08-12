@@ -31,7 +31,7 @@ def setup_test_db():
     with Session(test_engine) as session:
         s = session.exec(select(LocalSettings).where(LocalSettings.id == 1)).first()
         if not s:
-            s = LocalSettings(id=1, user_token=None)
+            s = LocalSettings(id=1, server_auth_token=None)
             session.add(s)
             session.commit()
     yield
@@ -50,7 +50,7 @@ def test_server_status_has_token_flag(mock_profile):
     # 2. Imposta token e ricalcola
     with Session(test_engine) as session:
         s = session.exec(select(LocalSettings).where(LocalSettings.id == 1)).first()
-        s.user_token = "li_live_sample_token_123"
+        s.server_auth_token = "li_live_sample_token_123"
         session.add(s)
         session.commit()
 
@@ -182,7 +182,7 @@ def test_task_submission_saves_token_to_local_settings(mock_submit):
     # Verifica che il token sia stato salvato automaticamente in LocalSettings
     with Session(test_engine) as session:
         s = session.exec(select(LocalSettings).where(LocalSettings.id == 1)).first()
-        assert s.user_token == test_token
+        assert s.server_auth_token == test_token
 
 
 def test_stale_task_detection_and_resume():

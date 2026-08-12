@@ -18,9 +18,18 @@ if cli_backend_dir not in sys.path:
 try:
     from engine_downloader import NormattivaClient, parse_tree, parse_html
 except ImportError:
-    NormattivaClient = None
-    parse_tree = None
-    parse_html = None
+    try:
+        from .engine_downloader import NormattivaClient, parse_tree, parse_html
+    except ImportError:
+        from civitas_cli.backend.engine_downloader import NormattivaClient, parse_tree, parse_html
+
+try:
+    from .candidate_detector import analyze_article_candidate
+except ImportError:
+    try:
+        from services.candidate_detector import analyze_article_candidate
+    except ImportError:
+        from candidate_detector import analyze_article_candidate
 
 def resolve_act_info(task_id: str, title_or_urn: str = "") -> tuple[str, str, str, str]:
     """
@@ -147,10 +156,39 @@ class NormattivaDownloader:
         Se existing_bundle è fornito, preserva gli articoli già scaricati e riprende dal punto di blocco.
         """
         cod_redaz, data_gu, urn, act_title = resolve_act_info(task_id)
+        total_expected = (end_art - start_art) + 1
 
         try:
+            if progress_callback:
+                n_str = datetime.now().strftime("%H:%M:%S")
+                try:
+                    progress_callback(
+                        0,
+                        (end_art - start_art) + 1,
+                        existing_bundle.get("articles", []) if existing_bundle else [],
+                        existing_bundle.get("article_versions", []) if existing_bundle else [],
+                        existing_bundle.get("normative_changes", []) if existing_bundle else [],
+                        art_log=f"[{n_str}] 🌐 Connessione a Normattiva Live ({urn}). Download albero multivigenza in corso...\n"
+                    )
+                except Exception as p_err:
+                    print(f"Progress log error: {p_err}")
+
             tree_html = self.client.get_tree(cod_redaz, data_gu, urn)
             units, article_refs = parse_tree(tree_html)
+
+            if progress_callback and article_refs:
+                n_str = datetime.now().strftime("%H:%M:%S")
+                try:
+                    progress_callback(
+                        0,
+                        (end_art - start_art) + 1,
+                        existing_bundle.get("articles", []) if existing_bundle else [],
+                        existing_bundle.get("article_versions", []) if existing_bundle else [],
+                        existing_bundle.get("normative_changes", []) if existing_bundle else [],
+                        art_log=f"[{n_str}] 🌳 Albero estratto con successo: rilevati {len(article_refs)} nodi articolo. Inizio scaricamento disposizioni...\n"
+                    )
+                except Exception as p_err:
+                    print(f"Progress log error: {p_err}")
 
             if not article_refs:
                 return None
@@ -169,9 +207,8 @@ class NormattivaDownloader:
                 if num_str.isdigit():
                     existing_art_map[int(num_str)] = ea
 
-            seen_articles = set()
-            total_expected = (end_art - start_art) + 1
-
+            # Filter and resolve preamble vs Capo I article collisions
+            seen_articles = {}
             for art_ref in article_refs:
                 num_clean = "".join(c for c in str(art_ref.numero) if c.isdigit())
                 if not num_clean:
@@ -179,9 +216,26 @@ class NormattivaDownloader:
                 n = int(num_clean)
                 if not (start_art <= n <= end_art):
                     continue
+
+                has_unit = bool(art_ref.unit_path and len(art_ref.unit_path) > 0)
                 if n in seen_articles:
+                    prev_ref = seen_articles[n]
+                    prev_has_unit = bool(prev_ref.unit_path and len(prev_ref.unit_path) > 0)
+                    if prev_has_unit and not has_unit:
+                        continue
+                    if has_unit and not prev_has_unit:
+                        seen_articles[n] = art_ref
+                        continue
                     continue
-                seen_articles.add(n)
+
+                seen_articles[n] = art_ref
+
+            filtered_art_refs = list(seen_articles.values())
+            filtered_art_refs.sort(key=lambda a: a.ordering)
+
+            for art_ref in filtered_art_refs:
+                num_clean = "".join(c for c in str(art_ref.numero) if c.isdigit())
+                n = int(num_clean)
 
                 art_id = f"{task_id}-art-{n}"
                 n_str = datetime.now().strftime("%H:%M:%S")
@@ -201,13 +255,18 @@ class NormattivaDownloader:
                     if progress_callback:
                         art_log = f"[{n_str}] ⏩ Art. {n} già acquisito (conservato dal checkpoint).\n"
                         try:
-                            progress_callback(len(seen_articles), total_expected, articles, article_versions, normative_changes, art_log=art_log)
+                            progress_callback(len(articles), total_expected, articles, article_versions, normative_changes, art_log=art_log)
                         except Exception as p_err:
                             print(f"Progress callback error: {p_err}")
                     continue
 
                 art_log = f"[{n_str}] ⏳ Inizio scaricamento Art. {n}...\n"
                 art_log += f"[{n_str}] 📜 Trovate {len(art_ref.versions)} versioni storiche per Art. {n}.\n"
+                if progress_callback:
+                    try:
+                        progress_callback(len(articles), total_expected, articles, article_versions, normative_changes, art_log=art_log)
+                    except Exception as p_err:
+                        print(f"Start article progress log error: {p_err}")
 
                 latest_rubrica = art_ref.rubrica or f"Articolo {n}"
                 latest_text = ""
@@ -261,6 +320,14 @@ class NormattivaDownloader:
 
                         latest_rubrica = parsed_ver.rubrica or latest_rubrica
                         latest_text = parsed_ver.testo or latest_text
+
+                        if progress_callback:
+                            try:
+                                v_n_str = datetime.now().strftime("%H:%M:%S")
+                                v_log = f"[{v_n_str}] 📄 Scaricata versione {ver_ref.version_label} per Art. {n}.\n"
+                                progress_callback(len(articles), total_expected, articles, article_versions, normative_changes, art_log=v_log)
+                            except Exception as p_err:
+                                print(f"Version progress log error: {p_err}")
                     except Exception as ve:
                         print(f"Error fetching version for Art. {n}: {ve}")
 
@@ -304,13 +371,21 @@ class NormattivaDownloader:
                     })
                 art_log += f"[{n_str}] ✅ Completato Art. {n}.\n"
 
+                art_text_final = latest_text or f"Art. {n}. Estratto da Normattiva."
+                cand_res = analyze_article_candidate(art_text_final) if analyze_article_candidate else {"candidate_score": 0.0, "has_candidates": False, "matched_keywords": [], "matched_snippets": [], "recommended_action": "NO_RELATIONS"}
+
                 articles.append({
                     "id": art_id,
                     "code": task_id,
                     "article": f"Art. {n}",
                     "rubrica": latest_rubrica,
-                    "text": latest_text or f"Art. {n}. Estratto da Normattiva.",
-                    "status": latest_status
+                    "text": art_text_final,
+                    "status": latest_status,
+                    "candidate_score": cand_res["candidate_score"],
+                    "has_candidates": cand_res["has_candidates"],
+                    "matched_keywords": cand_res["matched_keywords"],
+                    "matched_snippets": cand_res["matched_snippets"],
+                    "recommended_action": cand_res["recommended_action"]
                 })
 
                 if progress_callback:
@@ -331,9 +406,20 @@ class NormattivaDownloader:
                 }
 
         except Exception as e:
-            print(f"Direct Normattiva engine_downloader error: {e}")
-
-        return None
+            n_str = datetime.now().strftime("%H:%M:%S")
+            err_msg = str(e)
+            err_log = f"[{n_str}] ❌ Errore critico durante l'acquisizione: {err_msg}\n[{n_str}] ⚠️ Verificare la connessione o rieseguire il task.\n"
+            print(f"Direct Normattiva engine_downloader exception: {err_msg}")
+            if progress_callback:
+                try:
+                    cur_arts = articles if 'articles' in locals() else (existing_bundle.get("articles", []) if existing_bundle else [])
+                    cur_vers = article_versions if 'article_versions' in locals() else (existing_bundle.get("article_versions", []) if existing_bundle else [])
+                    cur_chgs = normative_changes if 'normative_changes' in locals() else (existing_bundle.get("normative_changes", []) if existing_bundle else [])
+                    tot_exp = total_expected if 'total_expected' in locals() else 1
+                    progress_callback(len(cur_arts), tot_exp, cur_arts, cur_vers, cur_chgs, art_log=err_log)
+                except Exception as p_err:
+                    print(f"Error progress callback exception: {p_err}")
+            raise e
 
     def extract_linked_laws(self, task_id: str, code_name: str, articles: List[Dict[str, Any]], article_versions: List[Dict[str, Any]], normative_changes: List[Dict[str, Any]]) -> tuple[List[Dict[str, Any]], Dict[str, Any]]:
         laws_map: Dict[str, Dict[str, Any]] = {}
@@ -343,9 +429,17 @@ class NormattivaDownloader:
             re.IGNORECASE
         )
 
-        def check_text_for_laws(text_to_scan: str, target_art_label: str, target_version_label: str = None, target_version_id: str = None):
+        def check_text_for_laws(text_to_scan: str, target_art_label: str, target_version_label: str = None, target_version_id: str = None, is_repealed_context: bool = False):
             if not text_to_scan:
                 return
+
+            text_upper = text_to_scan.upper()
+            is_abrogation = "ABROGAT" in text_upper or "SOPPRESS" in text_upper or is_repealed_context
+            
+            # STRICT REQUIREMENT: Only extract laws that REPEAL an article
+            if not is_abrogation:
+                return
+
             for match in LAW_PATTERN.finditer(text_to_scan):
                 art_prefix = match.group(1)
                 raw_law_title = match.group(2).strip()
@@ -365,9 +459,10 @@ class NormattivaDownloader:
 
                 ver_info = {
                     "article": target_art_label,
-                    "version_label": target_version_label or "Vigente",
+                    "version_label": target_version_label or "Abrogato",
                     "version_id": target_version_id or "",
                     "source_law_article": source_law_art,
+                    "link_type": "ABROGATION",
                     "identification_method": "TEXT_EXTRACTION",
                     "identification_label": "Estratto dal testo ufficiale (Normattiva)"
                 }
@@ -385,7 +480,8 @@ class NormattivaDownloader:
                         "target_versions": [ver_info],
                         "target_version_labels": [ver_display],
                         "source_law_article": source_law_art,
-                        "reason": f"Menzione / Abrogazione rilevata nell'{target_art_label}" + (f" ({target_version_label})" if target_version_label else "") + (f" da {source_law_art}" if source_law_art else ""),
+                        "link_type": "ABROGATION",
+                        "reason": f"Abrogazione rilevata nell'{target_art_label}" + (f" ({target_version_label})" if target_version_label else "") + (f" da {source_law_art}" if source_law_art else ""),
                         "identification_method": "TEXT_EXTRACTION",
                         "identification_label": "Estratto dal testo ufficiale (Normattiva)",
                         "downloaded": False
@@ -399,57 +495,26 @@ class NormattivaDownloader:
                         laws_map[law_id].setdefault("target_version_labels", []).append(ver_display)
                         laws_map[law_id].setdefault("target_versions", []).append(ver_info)
 
-        # 1. Scan primary article texts
+        # 1. Scan primary article texts ONLY if article is REPEALED or contains abrogation
         for art in articles:
-            check_text_for_laws(art.get("text", ""), art.get("article", "Articolo"))
+            if art.get("status") == "REPEALED" or "ABROGAT" in str(art.get("text", "")).upper():
+                check_text_for_laws(art.get("text", ""), art.get("article", "Articolo"), is_repealed_context=True)
 
-        # 2. Scan all historical versions (e.g. V2 Abrogato per Art. 17)
+        # 2. Scan historical versions ONLY if version is REPEALED
         for ver in article_versions:
-            art_ref = ver.get("source_article") or ver.get("article_id", "").split("-art-")[-1]
-            art_label = f"Art. {art_ref}" if not str(art_ref).startswith("Art.") else str(art_ref)
-            check_text_for_laws(ver.get("text", ""), art_label, ver.get("version_label"), ver.get("id"))
-            check_text_for_laws(ver.get("version_label", ""), art_label, ver.get("version_label"), ver.get("id"))
+            if ver.get("status") == "REPEALED" or "ABROGAT" in str(ver.get("version_label", "")).upper() or "ABROGAT" in str(ver.get("text", "")).upper():
+                art_ref = ver.get("source_article") or ver.get("article_id", "").split("-art-")[-1]
+                art_label = f"Art. {art_ref}" if not str(art_ref).startswith("Art.") else str(art_ref)
+                check_text_for_laws(ver.get("text", ""), art_label, ver.get("version_label"), ver.get("id"), is_repealed_context=True)
 
-        # 3. Scan normative changes notes
+        # 3. Scan normative changes notes ONLY if abrogation related
         for chg in normative_changes:
             art_label = chg.get("target_article", "Articolo")
-            check_text_for_laws(chg.get("source_act", ""), art_label)
-            check_text_for_laws(chg.get("notes", ""), art_label)
+            if "ABROGAT" in str(chg.get("notes", "")).upper() or "ABROGAT" in str(chg.get("source_act", "")).upper():
+                check_text_for_laws(chg.get("source_act", ""), art_label, is_repealed_context=True)
+                check_text_for_laws(chg.get("notes", ""), art_label, is_repealed_context=True)
 
         linked_laws = list(laws_map.values())
-
-        # Automatic cross-article repeal linking by enactment year / repeal date
-        law_by_year = {}
-        for l in linked_laws:
-            title = l.get("title", "")
-            yr_m = re.search(r"\b(19\d{2}|20\d{2})\b", title)
-            if yr_m:
-                law_by_year[yr_m.group(1)] = l
-
-        for av in article_versions:
-            if av.get("status") == "REPEALED" or "Abrogat" in av.get("version_label", ""):
-                art_ref = av.get("source_article") or av.get("article_id", "").split("-art-")[-1]
-                art_label = f"Art. {art_ref}" if not str(art_ref).startswith("Art.") else str(art_ref)
-                dt = av.get("valid_from") or av.get("valid_to")
-                if dt:
-                    yr_m = re.search(r"\b(19\d{2}|20\d{2})\b", dt)
-                    if yr_m:
-                        v_yr = yr_m.group(1)
-                        matching_law = law_by_year.get(v_yr)
-                        if matching_law:
-                            if art_label not in matching_law["target_articles"]:
-                                matching_law["target_articles"].append(art_label)
-                            ver_display = f"{art_label} ({av.get('version_label')})"
-                            if ver_display not in matching_law.get("target_version_labels", []):
-                                matching_law.setdefault("target_version_labels", []).append(ver_display)
-                                matching_law.setdefault("target_versions", []).append({
-                                    "article": art_label,
-                                    "version_label": av.get("version_label"),
-                                    "version_id": av.get("id"),
-                                    "source_law_article": matching_law.get("source_law_article"),
-                                    "identification_method": "YEAR_DATE_MATCH",
-                                    "identification_label": "Abbinato per Anno / Data di Efficacia"
-                                })
 
         # Audit check tra articoli abrogati e leggi collegate estratte
         repealed_articles = [art.get("article", "Articolo") for art in articles if art.get("status") == "REPEALED"]

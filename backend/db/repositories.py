@@ -14,23 +14,21 @@ class SettingsRepository:
         self.session = session
 
     def get(self) -> LocalSettings:
-        s = self.session.exec(select(LocalSettings).where(LocalSettings.id == 1)).first()
+        s = self.session.exec(select(LocalSettings)).first()
         if not s:
             s = LocalSettings(
-                id=1,
-                civitas_mode=settings.CIVITAS_MODE,
-                civitas_dev_url=settings.CIVITAS_DEV_SERVER,
-                civitas_remote_url=settings.CIVITAS_REMOTE_SERVER,
-                ollama_url=settings.OLLAMA_URL
+                id="default",
+                target_civitas_url=getattr(settings, "CIVITAS_DEV_SERVER", "http://localhost:8030"),
+                ollama_url=getattr(settings, "OLLAMA_URL", "http://localhost:11434")
             )
             self.session.add(s)
             self.session.commit()
             self.session.refresh(s)
         return s
 
-    def update_user_token(self, token: Optional[str]) -> LocalSettings:
+    def update_auth_token(self, token: Optional[str]) -> LocalSettings:
         s = self.get()
-        s.user_token = token
+        s.server_auth_token = token
         self.session.add(s)
         self.session.commit()
         self.session.refresh(s)
@@ -41,7 +39,7 @@ class TaskRepository:
     def __init__(self, session: Session):
         self.session = session
 
-    def check_and_mark_stale_tasks(self, timeout_seconds: int = 120) -> int:
+    def check_and_mark_stale_tasks(self, timeout_seconds: int = 600) -> int:
         from datetime import datetime, timezone
         stale_count = 0
         now = datetime.now(timezone.utc)

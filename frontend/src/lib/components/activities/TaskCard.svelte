@@ -89,7 +89,16 @@
 					{submittingId === task.id ? 'Invio...' : 'Risottometti'}
 				</Button>
 
-			{:else if task.status === 'STALE' || (task.status === 'IN_PROGRESS' && task.progress > 0)}
+			{:else if task.status === 'IN_PROGRESS' || runningId === task.id}
+				<Button
+					variant="primary"
+					size="sm"
+					disabled={true}
+				>
+					<RefreshCw class="w-3 h-3 animate-spin" />
+					In corso...
+				</Button>
+			{:else if task.status === 'STALE' || task.status === 'FAILED' || (task.progress > 0 && task.status !== 'IN_PROGRESS')}
 				<Button
 					variant="primary"
 					size="sm"

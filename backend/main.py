@@ -29,7 +29,7 @@ def create_app() -> FastAPI:
 
     @app.get("/health")
     def health():
-        return {"status": "ok", "service": "civitas_client_backend", "mode": settings.CIVITAS_MODE}
+        return {"status": "ok", "service": "civitas_client_backend", "target_url": settings.TARGET_CIVITAS_URL}
 
     return app
 
@@ -39,13 +39,9 @@ def main():
     parser = argparse.ArgumentParser(description="Civitas Client Local Backend")
     parser.add_argument("--port", type=int, default=settings.PORT)
     parser.add_argument("--host", default=settings.HOST)
-    parser.add_argument("--dev", action="store_true", help="Force DEV mode targeting local civitas_backend")
     args = parser.parse_args()
 
-    if args.dev:
-        settings.CIVITAS_MODE = "dev"
-
-    print(f"Civitas Client Backend running on http://{args.host}:{args.port} (Mode: {settings.CIVITAS_MODE})")
+    print(f"Civitas Client Backend running on http://{args.host}:{args.port} (Target: {settings.TARGET_CIVITAS_URL})")
     uvicorn.run("main:app", host=args.host, port=args.port, reload=True)
 
 

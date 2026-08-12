@@ -1,7 +1,7 @@
 <script lang="ts">
 	import Badge from '$lib/components/ui/Badge.svelte';
 	import Button from '$lib/components/ui/Button.svelte';
-	import { AlertTriangle, Link2, Eye, RefreshCw, Play } from 'lucide-svelte';
+	import { AlertTriangle, Link2, Eye, RefreshCw, Play, ShieldAlert } from 'lucide-svelte';
 
 	let {
 		linkedLawsList,
@@ -13,6 +13,18 @@
 		onexecutelaw,
 		onopendetail
 	} = $props();
+
+	// Filter strictly for repealing laws only
+	let repealingLawsOnly = $derived(
+		(linkedLawsList || []).filter(
+			(law: any) =>
+				law.link_type === 'ABROGATION' ||
+				law.reason?.toUpperCase().includes('ABROGAZIONE') ||
+				(law.target_versions || []).some(
+					(v: any) => v.link_type === 'ABROGATION' || v.version_label?.includes('Abrogat')
+				)
+		)
+	);
 </script>
 
 <div class="space-y-4">
@@ -30,24 +42,25 @@
 
 	<div class="p-4 rounded-2xl bg-[#FAF6F0] border border-[#E7DFD5] space-y-2">
 		<div class="flex items-center gap-2 text-[#7A2222] font-bold text-xs">
-			<Link2 class="w-4 h-4 text-[#7A2222] shrink-0" />
-			<span>Gestione Leggi Collegate & Collegamenti Pendenti</span>
+			<ShieldAlert class="w-4 h-4 text-[#7A2222] shrink-0" />
+			<span>Leggi Abroganti & Collegamenti Pendenti</span>
 		</div>
-		<p class="text-xs text-amber-800 leading-relaxed font-serif">
-			Queste leggi esterne sono state identificate dal sistema durante il parsing del codice normativo (es. leggi che abrogano o modificano singoli articoli).
-			Puoi scegliere di <strong>scaricarle subito</strong> in locale oppure <strong>sottomettere la proposta subito</strong>: al momento dell'approvazione sul server backend verrà generato un task ufficiale per scaricare ciascuna legge e riempire il collegamento pendente.
+		<p class="text-xs text-[#57534E] leading-relaxed font-serif">
+			Questa sezione elenca esclusivamente le <strong>leggi speciali che abrogano</strong> articoli o versioni storiche di questo codice normativo.
+			Puoi scaricare ciascuna legge per completare l'albero di vigenza o mantenere il collegamento pendente.
 		</p>
 	</div>
 
-	{#if linkedLawsList.length === 0}
+	{#if repealingLawsOnly.length === 0}
 		<div class="p-8 text-center text-xs text-[#78716C] bg-[#FAF6F0] rounded-2xl border border-[#E7DFD5]">
-			Nessuna legge speciale esterna o abrogazione aggiuntiva rilevata per questo task.
+			Nessuna legge speciale abrogante aggiuntiva rilevata per questo task.
 		</div>
 	{:else}
 		<div class="space-y-3">
-			{#each linkedLawsList as law}
-				{@const targetVersionLabels = law.target_version_labels && law.target_version_labels.length > 0 ? law.target_version_labels : null}
-				{@const targetList = targetVersionLabels || (law.target_articles && law.target_articles.length > 0 ? law.target_articles : [law.target_article].filter(Boolean))}
+			{#each repealingLawsOnly as law}
+				{@const rawTargetLabels = law.target_version_labels && law.target_version_labels.length > 0 ? law.target_version_labels : (law.target_articles || [law.target_article].filter(Boolean))}
+				{@const abrogatedTargetList = rawTargetLabels.filter((label: string) => !label.includes('Vigente'))}
+				{@const finalTargetList = abrogatedTargetList.length > 0 ? abrogatedTargetList : [law.target_article || 'Articolo Abrogato']}
 				{@const lawState = downloadingLawsMap[law.id]}
 				{@const isDownloaded = lawState?.status === 'COMPLETED' || (tasksStore || []).some((t: any) => (t.id === law.id || t.title?.toUpperCase() === law.title?.toUpperCase()) && t.status === 'COMPLETED')}
 
@@ -55,23 +68,30 @@
 					<div class="space-y-2 max-w-xl">
 						<div class="flex items-center gap-2 flex-wrap">
 							<span class="text-xs font-bold text-[#7A2222] font-display">{law.title}</span>
+							
+							<span class="px-2 py-0.5 text-[10px] font-bold rounded-md bg-rose-100 text-rose-900 border border-rose-300">
+								⚡ ATTO ABROGANTE
+							</span>
+
 							{#if isDownloaded}
-								<Badge variant="green">LEGGE SCARICATA LOCALE (100%)</Badge>
+								<Badge variant="green">SCARICATA LOCALE (100%)</Badge>
 							{:else}
 								<Badge variant="amber">COLLEGAMENTO PENDENTE</Badge>
 							{/if}
+							
 							<span class="text-[10px] font-mono font-bold bg-[#FAF6F0] px-2 py-0.5 rounded-md text-[#78716C] border border-[#E7DFD5]">
-								{targetList.length} {targetList.length === 1 ? 'articolo/versione interessata' : 'articoli/versioni interessate'}
+								{finalTargetList.length} {finalTargetList.length === 1 ? 'articolo/versione abrogata' : 'articoli/versioni abrogate'}
 							</span>
 						</div>
 
 						<div class="text-xs text-[#57534E] space-y-1">
-							<span class="font-bold text-[#1C1917] block">Articoli e Versioni storiche abrogate / correlate dall'atto:</span>
+							<span class="font-bold text-[#1C1917] block">Articoli e Versioni storiche abrogate dall'atto:</span>
 							<div class="flex flex-wrap items-center gap-1.5 pt-0.5">
-								{#each targetList as artTag}
+								{#each finalTargetList as artTag}
 									{@const matchedVer = law.target_versions?.find((v: any) => v.article === artTag || v.version_label === artTag || `${v.article} (${v.version_label})` === artTag)}
 									{@const sourceArt = matchedVer?.source_law_article || law.source_law_article}
-									<span class="px-2.5 py-1 text-[11px] font-mono font-bold bg-amber-100/90 text-amber-950 border border-amber-300/90 rounded-lg shadow-2xs inline-flex items-center gap-1.5">
+									
+									<span class="px-2.5 py-1 text-[11px] font-mono font-bold bg-rose-50 text-rose-950 border border-rose-300 rounded-lg shadow-2xs inline-flex items-center gap-1.5">
 										<span>{artTag}</span>
 										{#if sourceArt}
 											<button
@@ -84,8 +104,8 @@
 												← disposto da {sourceArt}
 											</button>
 										{:else}
-											<span class="px-1.5 py-0.5 bg-orange-100 text-orange-950 rounded text-[10px] font-sans border border-orange-300 font-normal">
-												(Articolo sorgente non specificato)
+											<span class="px-1.5 py-0.5 bg-[#FAF6F0] text-[#78716C] rounded text-[10px] font-sans border border-[#E7DFD5] font-normal">
+												(Intero Atto Abrogante)
 											</span>
 										{/if}
 									</span>

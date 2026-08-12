@@ -4,6 +4,7 @@
 	import ArticleCard from './ArticleCard.svelte';
 	import LinkedLawsTab from './LinkedLawsTab.svelte';
 	import IncomingLinksTab from './IncomingLinksTab.svelte';
+	import NormativeReferencesTab from './NormativeReferencesTab.svelte';
 	import {
 		ArrowLeft,
 		X,
@@ -143,7 +144,12 @@
 					{#if task.status !== 'COMPLETED' && task.status !== 'SUBMITTED' && task.status !== 'APPROVED'}
 						{@const curId = task.id}
 						<div class="flex items-center gap-2 pt-2 border-t border-[#E7DFD5]">
-							{#if task.progress > 0}
+							{#if task.status === 'IN_PROGRESS' || runningId === curId}
+								<div class="flex items-center gap-2 py-1.5 px-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-semibold">
+									<RefreshCw class="w-3.5 h-3.5 animate-spin text-amber-700" />
+									<span>Acquisizione ed elaborazione in corso...</span>
+								</div>
+							{:else if task.status === 'STALE' || task.status === 'FAILED' || task.progress > 0}
 								<Button
 									variant="primary"
 									size="sm"
@@ -203,9 +209,16 @@
 
 					<button
 						onclick={() => (activeTab = 'linked_laws')}
-						class="px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shrink-0 {activeTab === 'linked_laws' ? 'bg-[#7A2222] text-white shadow-2xs' : 'bg-amber-100/70 text-amber-900 border border-amber-300/80 hover:bg-amber-200/80'}"
+						class="px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shrink-0 {activeTab === 'linked_laws' ? 'bg-[#7A2222] text-white shadow-2xs' : 'bg-rose-100/70 text-rose-900 border border-rose-300/80 hover:bg-rose-200/80'}"
 					>
-						<Link2 class="w-3.5 h-3.5 text-amber-800" /> Leggi Collegate / Da Scaricare ({linkedLawsList.length})
+						<Link2 class="w-3.5 h-3.5 text-rose-800" /> Leggi Abroganti ({linkedLawsList.length})
+					</button>
+
+					<button
+						onclick={() => (activeTab = 'normative_references')}
+						class="px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shrink-0 {activeTab === 'normative_references' ? 'bg-[#7A2222] text-white shadow-2xs' : 'bg-sky-100/70 text-sky-900 border border-sky-300/80 hover:bg-sky-200/80'}"
+					>
+						<Sparkles class="w-3.5 h-3.5 text-sky-800" /> Rinvii Normativi & Citazioni ({(task.result?.normative_references || []).length})
 					</button>
 
 					{#if articleVersionsList.length > 0}
@@ -238,6 +251,15 @@
 
 				{#if activeTab === 'incoming_links'}
 					<IncomingLinksTab items={updatedIncomingLinksList} />
+				{:else if activeTab === 'normative_references'}
+					<NormativeReferencesTab
+						taskId={task.id}
+						articles={modalArticles}
+						normativeReferences={task.result?.normative_references || []}
+						normativeRelations={task.result?.normative_relations || []}
+						{ollamaActive}
+						onrefresh={() => onopendetail(task.id)}
+					/>
 				{:else if activeTab === 'linked_laws'}
 					<LinkedLawsTab
 						{linkedLawsList}

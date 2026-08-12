@@ -20,11 +20,10 @@ api_router = APIRouter()
 
 # Schema models
 class SettingsUpdateSchema(BaseModel):
-    civitas_mode: Optional[str] = None
-    civitas_dev_url: Optional[str] = None
-    civitas_remote_url: Optional[str] = None
+    target_civitas_url: Optional[str] = None
     ollama_url: Optional[str] = None
-    user_token: Optional[str] = None
+    user_identity: Optional[str] = None
+    server_auth_token: Optional[str] = None
 
 class ProposalCreateSchema(BaseModel):
     title: str
@@ -40,6 +39,12 @@ class OllamaChatSchema(BaseModel):
     model: str
     prompt: str
     system_prompt: Optional[str] = None
+
+class NormativeReferencesExtractSchema(BaseModel):
+    task_id: str
+    target_article: Optional[str] = None
+    model: Optional[str] = None
+    text_to_analyze: Optional[str] = None
 
 class AbrogationVerifySchema(BaseModel):
     task_id: str
@@ -59,41 +64,36 @@ def update_settings(data: SettingsUpdateSchema, session: Session = Depends(get_s
     repo = SettingsRepository(session)
     s = repo.get()
     
-    if data.civitas_mode is not None:
-        s.civitas_mode = data.civitas_mode
-    if data.civitas_dev_url is not None:
-        s.civitas_dev_url = data.civitas_dev_url
-    if data.civitas_remote_url is not None:
-        s.civitas_remote_url = data.civitas_remote_url
+    if data.target_civitas_url is not None:
+        s.target_civitas_url = data.target_civitas_url.rstrip("/")
     if data.ollama_url is not None:
         s.ollama_url = data.ollama_url.rstrip("/")
-    if data.user_token is not None:
-        s.user_token = data.user_token
+    if data.user_identity is not None:
+        s.user_identity = data.user_identity
+    if data.server_auth_token is not None:
+        s.server_auth_token = data.server_auth_token
     
     session.add(s)
     session.commit()
     session.refresh(s)
     return s
 
-# Server status endpoint
 @api_router.get("/server/status")
 @api_router.get("/health")
 async def get_server_status(session: Session = Depends(get_session)):
     settings_repo = SettingsRepository(session)
     s = settings_repo.get()
-    mode = s.civitas_mode or "dev"
-    target_url = s.civitas_dev_url if mode == "dev" else (s.civitas_remote_url or "http://localhost:8030/api/v1")
+    target_url = s.target_civitas_url or "http://localhost:8030"
+    mode = "dev" if ("localhost" in target_url or "127.0.0.1" in target_url or "8030" in target_url) else "remote"
 
     return {
         "connected": True,
         "server_url": target_url,
         "status": "online",
         "mode": mode,
-        "has_token": bool(s.user_token),
-        "user": None
+        "has_token": bool(s.server_auth_token),
+        "user_identity": s.user_identity
     }
-
-
 
 @api_router.get("/tasks")
 async def list_tasks(session: Session = Depends(get_session)):
@@ -102,8 +102,7 @@ async def list_tasks(session: Session = Depends(get_session)):
     proposal_repo = ProposalRepository(session)
     
     s = settings_repo.get()
-    mode = s.civitas_mode or "dev"
-    target_url = s.civitas_dev_url if mode == "dev" else (s.civitas_remote_url or "http://localhost:8030/api/v1")
+    target_url = s.target_civitas_url or "http://localhost:8030"
 
     # Sync server tasks if available (only if target_url points to an external server, not self port 8030)
     if target_url and "8030" not in target_url:
@@ -413,10 +412,9 @@ async def submit_task_as_proposal(task_id: str, token: Optional[str] = Query(Non
 
     # Save token into LocalSettings so workspace status switches to Authenticated
     if token:
-        s = settings_repo.update_user_token(token)
+        s = settings_repo.update_auth_token(token)
 
-    mode = s.civitas_mode or "dev"
-    target_url = s.civitas_dev_url if mode == "dev" else (s.civitas_remote_url or "http://localhost:8030/api/v1")
+    target_url = s.target_civitas_url or "http://localhost:8030"
 
     # Build proposal payload
     patch_content = t.result_data or json.dumps({"task_id": t.id, "title": t.title, "articles_count": 0})
@@ -564,8 +562,7 @@ async def submit_proposal(proposal_id: str, token: Optional[str] = None, session
     if not p:
         raise HTTPException(status_code=404, detail="Proposta non trovata")
 
-    mode = s.civitas_mode or "dev"
-    target_url = s.civitas_dev_url if mode == "dev" else s.civitas_remote_url
+    target_url = s.target_civitas_url or "http://localhost:8030"
 
     payload = {
         "title": p.title,
@@ -672,12 +669,25 @@ async def verify_abrogation_llm(data: AbrogationVerifySchema, session: Session =
 
     text_to_verify = data.text_to_verify or ""
     if not text_to_verify:
-        # Extract text from versions of the article
+        target_num = data.target_article.replace("Art.", "").strip()
+        matching_art_ids = set()
+
+        for art in task_data.get("articles", []):
+            a_num = str(art.get("numero", "")).strip()
+            a_art = str(art.get("article", "")).strip()
+            a_id = str(art.get("id", ""))
+            if a_id == data.law_id or a_art == data.target_article or a_num == target_num or data.target_article in a_art:
+                matching_art_ids.add(a_id)
+                if art.get("text"):
+                    text_to_verify += f"\nTesto Articolo: {art.get('text')}"
+
         for ver in task_data.get("article_versions", []):
-            if data.target_article in ver.get("article_id", "") or data.target_article in ver.get("source_article", ""):
+            v_art_id = str(ver.get("article_id", ""))
+            v_src_art = str(ver.get("source_article", ""))
+            if v_art_id in matching_art_ids or data.target_article in v_src_art or (target_num and target_num in v_src_art):
                 text_to_verify += f"\nVersione ({ver.get('version_label')}): {ver.get('text', '')}"
 
-    formatted_prompt = f"Testo / Nota di Vigenza:\n\"{text_to_verify[:2000]}\"\n\nArticolo in esame: {data.target_article}\nTitolo dell'Atto: {act_title}"
+    formatted_prompt = f"Testo / Nota di Vigenza:\n\"{text_to_verify[:3500]}\"\n\nArticolo in esame: {data.target_article}\nTitolo dell'Atto: {act_title}"
 
     res = await OllamaService.generate_chat(
         ollama_url=ollama_url,
@@ -704,14 +714,19 @@ async def verify_abrogation_llm(data: AbrogationVerifySchema, session: Session =
         }
 
     # Update article, version, and linked laws with LLM verification info
+    target_num = data.target_article.replace("Art.", "").strip()
     for art in task_data.get("articles", []):
-        if art.get("id") == data.law_id or art.get("article") == data.target_article or f"Art. {art.get('numero')}" == data.target_article:
+        a_num = str(art.get("numero", "")).strip()
+        a_art = str(art.get("article", "")).strip()
+        if art.get("id") == data.law_id or a_art == data.target_article or a_num == target_num or data.target_article in a_art:
             art["identification_method"] = "OLLAMA_LLM_VERIFIED"
             art["identification_label"] = f"Verificato con LLM Ollama ({selected_model})"
             art["llm_verification"] = parsed_json
 
     for ver in task_data.get("article_versions", []):
-        if ver.get("article_id") == data.law_id or ver.get("source_article") == data.target_article:
+        v_art_id = str(ver.get("article_id", ""))
+        v_src_art = str(ver.get("source_article", ""))
+        if v_art_id == data.law_id or data.target_article in v_src_art or (target_num and target_num in v_src_art):
             ver["identification_method"] = "OLLAMA_LLM_VERIFIED"
             ver["identification_label"] = f"Verificato con LLM Ollama ({selected_model})"
             ver["llm_verification"] = parsed_json
@@ -734,6 +749,172 @@ async def verify_abrogation_llm(data: AbrogationVerifySchema, session: Session =
         "status": "success",
         "model": selected_model,
         "verification": parsed_json,
+        "raw_response": raw_resp
+    }
+
+@api_router.post("/extract-references-llm")
+async def extract_references_llm(data: NormativeReferencesExtractSchema, session: Session = Depends(get_session)):
+    """
+    Estrazione con modello Ollama dei rinvii normativi e citazioni usando il prompt ufficiale legal-normative-references-extraction-v1.yaml
+    """
+    settings_repo = SettingsRepository(session)
+    s = settings_repo.get()
+    ollama_url = (s.ollama_url or "http://localhost:11434").rstrip("/")
+
+    status = await OllamaService.check_status(ollama_url)
+    if not status.get("active"):
+        raise HTTPException(status_code=400, detail="Servizio Ollama non attivo su " + ollama_url)
+
+    models = status.get("models", [])
+    if not models:
+        raise HTTPException(status_code=400, detail="Nessun modello Ollama disponibile.")
+
+    selected_model = data.model or models[0]
+
+    # Load official YAML prompt v1
+    prompt_yaml_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "civitas_engine", "init", "prompts", "normative-relation-extraction-v1.yaml"))
+    system_prompt = ""
+    if os.path.exists(prompt_yaml_path):
+        import yaml
+        with open(prompt_yaml_path, "r", encoding="utf-8") as f:
+            pdata = yaml.safe_load(f)
+            system_prompt = pdata.get("system_prompt", "")
+
+    task_repo = TaskRepository(session)
+    task = task_repo.get_by_id(data.task_id)
+    if not task or not task.result_data:
+        raise HTTPException(status_code=404, detail="Task non trovato.")
+
+    task_data = json.loads(task.result_data) if isinstance(task.result_data, str) else task.result_data
+
+    text_to_analyze = data.text_to_analyze or ""
+    if not text_to_analyze:
+        for art in task_data.get("articles", []):
+            if data.target_article and (data.target_article in str(art.get("article", "")) or data.target_article in str(art.get("numero", ""))):
+                text_to_analyze += f"\n{art.get('article')}: {art.get('text')}"
+        if not text_to_analyze:
+            for art in task_data.get("articles", [])[:10]:
+                text_to_analyze += f"\n{art.get('article')}: {art.get('text')}"
+
+    res = await OllamaService.generate_chat(
+        ollama_url=ollama_url,
+        model=selected_model,
+        prompt=f"Testo Normativo da analizzare:\n\"{text_to_analyze[:3500]}\"",
+        system_prompt=system_prompt or "Sei un assistente per l'estrazione di rinvii normativi. Restituisci JSON."
+    )
+
+    if res.get("status") != "success":
+        raise HTTPException(status_code=500, detail=f"Errore LLM: {res.get('message')}")
+
+    raw_resp = res.get("response", "")
+    parsed_json = {}
+    try:
+        m_json = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw_resp, re.DOTALL)
+        if m_json:
+            parsed_json = json.loads(m_json.group(1))
+        else:
+            parsed_json = json.loads(raw_resp)
+    except Exception:
+        parsed_json = {"references": [], "raw": raw_resp}
+
+    task_data.setdefault("normative_references", [])
+    extracted_refs = parsed_json.get("references", [])
+    for ref in extracted_refs:
+        ref["identification_method"] = "OLLAMA_LLM_EXTRACTED"
+        ref["identification_label"] = f"Estratto con Ollama ({selected_model})"
+        task_data["normative_references"].append(ref)
+
+    task.result_data = json.dumps(task_data, ensure_ascii=False)
+    task_repo.save(task)
+
+    return {
+        "status": "success",
+        "model": selected_model,
+        "references": extracted_refs,
+        "raw_response": raw_resp
+    }
+
+@api_router.post("/extract-normative-relations-llm")
+async def extract_normative_relations_llm(data: NormativeReferencesExtractSchema, session: Session = Depends(get_session)):
+    """
+    Estrazione formale con la tassonomia a 5 famiglie (REFERENCE, APPLICATION, PRECEDENCE, CONDITION, AMENDMENT)
+    usando il prompt ufficiale normative-relation-extraction-v1.yaml
+    """
+    settings_repo = SettingsRepository(session)
+    s = settings_repo.get()
+    ollama_url = (s.ollama_url or "http://localhost:11434").rstrip("/")
+
+    status = await OllamaService.check_status(ollama_url)
+    if not status.get("active"):
+        raise HTTPException(status_code=400, detail="Servizio Ollama non attivo su " + ollama_url)
+
+    models = status.get("models", [])
+    if not models:
+        raise HTTPException(status_code=400, detail="Nessun modello Ollama disponibile.")
+
+    selected_model = data.model or models[0]
+
+    # Load official YAML prompt v1
+    prompt_yaml_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "civitas_engine", "init", "prompts", "normative-relation-extraction-v1.yaml"))
+    system_prompt = ""
+    if os.path.exists(prompt_yaml_path):
+        import yaml
+        with open(prompt_yaml_path, "r", encoding="utf-8") as f:
+            pdata = yaml.safe_load(f)
+            system_prompt = pdata.get("system_prompt", "")
+
+    task_repo = TaskRepository(session)
+    task = task_repo.get_by_id(data.task_id)
+    if not task or not task.result_data:
+        raise HTTPException(status_code=404, detail="Task non trovato.")
+
+    task_data = json.loads(task.result_data) if isinstance(task.result_data, str) else task.result_data
+
+    text_to_analyze = data.text_to_analyze or ""
+    if not text_to_analyze:
+        for art in task_data.get("articles", []):
+            if data.target_article and (data.target_article in str(art.get("article", "")) or data.target_article in str(art.get("numero", ""))):
+                text_to_analyze += f"\n{art.get('article')}: {art.get('text')}"
+        if not text_to_analyze:
+            for art in task_data.get("articles", [])[:5]:
+                text_to_analyze += f"\n{art.get('article')}: {art.get('text')}"
+
+    res = await OllamaService.generate_chat(
+        ollama_url=ollama_url,
+        model=selected_model,
+        prompt=f"Testo Disposizione Normativa da analizzare:\n\"{text_to_analyze[:3500]}\"",
+        system_prompt=system_prompt
+    )
+
+    if res.get("status") != "success":
+        raise HTTPException(status_code=500, detail=f"Errore LLM: {res.get('message')}")
+
+    raw_resp = res.get("response", "")
+    parsed_json = {}
+    try:
+        m_json = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw_resp, re.DOTALL)
+        if m_json:
+            parsed_json = json.loads(m_json.group(1))
+        else:
+            parsed_json = json.loads(raw_resp)
+    except Exception:
+        parsed_json = {"relations": [], "raw": raw_resp}
+
+    task_data.setdefault("normative_relations", [])
+    extracted_rels = parsed_json.get("relations", [])
+    for rel in extracted_rels:
+        rel["source_article"] = data.target_article
+        rel["identification_method"] = "OLLAMA_LLM_EXTRACTED"
+        rel["identification_label"] = f"Estratto con Ollama ({selected_model})"
+        task_data["normative_relations"].append(rel)
+
+    task.result_data = json.dumps(task_data, ensure_ascii=False)
+    task_repo.save(task)
+
+    return {
+        "status": "success",
+        "model": selected_model,
+        "relations": extracted_rels,
         "raw_response": raw_resp
     }
 
