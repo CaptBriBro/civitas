@@ -1,5 +1,10 @@
 <script lang="ts">
-	export let variant: 'terracotta' | 'green' | 'amber' | 'red' | 'purple' | 'stone' = 'terracotta';
+	interface Props {
+		variant?: 'terracotta' | 'green' | 'amber' | 'red' | 'purple' | 'stone';
+		children?: any;
+	}
+
+	let { variant = 'terracotta', children }: Props = $props();
 
 	const variants = {
 		terracotta: 'bg-[#F5EBE6] text-[#7A2222] border-[#E7DFD5]',
@@ -12,5 +17,5 @@
 </script>
 
 <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold tracking-wider border {variants[variant]}">
-	<slot />
+	{@render children?.()}
 </span>

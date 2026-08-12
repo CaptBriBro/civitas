@@ -6,6 +6,11 @@
 	import { fetchSettings, fetchServerStatus } from '$lib/stores/appState';
 	import { fetchOllamaStatus } from '$lib/stores/ollamaStore';
 
+	interface Props {
+		children?: any;
+	}
+	let { children }: Props = $props();
+
 	onMount(() => {
 		fetchSettings();
 		fetchServerStatus();
@@ -19,7 +24,7 @@
 	<div class="flex-1 flex">
 		<Sidebar />
 		<main class="flex-1 min-w-0 p-4 lg:p-8">
-			<slot />
+			{@render children?.()}
 		</main>
 	</div>
 

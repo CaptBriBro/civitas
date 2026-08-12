@@ -25,27 +25,27 @@
 		BookOpen
 	} from 'lucide-svelte';
 
-	let activeFilter = 'all'; // 'all' | 'draft' | 'submitted'
-	let title = '';
-	let targetType = 'LEGAL_RULE';
-	let targetId = '';
-	let reason = '';
-	let patchJson = '{\n  "operation": "MODIFY",\n  "fields": {}\n}';
-	let saving = false;
-	let submitToken = '';
-	let submitModalProposalId = '';
-	let submitMessage = '';
+	let activeFilter = $state('all'); // 'all' | 'draft' | 'submitted'
+	let title = $state('');
+	let targetType = $state('LEGAL_RULE');
+	let targetId = $state('');
+	let reason = $state('');
+	let patchJson = $state('{\n  "operation": "MODIFY",\n  "fields": {}\n}');
+	let saving = $state(false);
+	let submitToken = $state('');
+	let submitModalProposalId = $state('');
+	let submitMessage = $state('');
 
 	// Inspect Modal State
-	let selectedProposal: any = null;
-	let showDetailModal = false;
-	let modalTab = 'human'; // 'human' | 'json'
-	let copiedJson = false;
+	let selectedProposal = $state<any>(null);
+	let showDetailModal = $state(false);
+	let modalTab = $state('human'); // 'human' | 'json'
+	let copiedJson = $state(false);
 
 	// Human Tab Articles Pagination & Search
-	let modalArticlesSearch = '';
-	let modalArticlesPage = 1;
-	let articlesPerPage = 15;
+	let modalArticlesSearch = $state('');
+	let modalArticlesPage = $state(1);
+	let articlesPerPage = $state(15);
 
 	onMount(() => {
 		fetchProposals();
@@ -55,14 +55,14 @@
 		}
 	});
 
-	$: filteredProposals = $proposalsStore.filter((p) => {
+	let filteredProposals = $derived($proposalsStore.filter((p) => {
 		if (activeFilter === 'draft') return p.status !== 'SUBMITTED';
 		if (activeFilter === 'submitted') return p.status === 'SUBMITTED';
 		return true;
-	});
+	}));
 
-	$: draftCount = $proposalsStore.filter((p) => p.status !== 'SUBMITTED').length;
-	$: submittedCount = $proposalsStore.filter((p) => p.status === 'SUBMITTED').length;
+	let draftCount = $derived($proposalsStore.filter((p) => p.status !== 'SUBMITTED').length);
+	let submittedCount = $derived($proposalsStore.filter((p) => p.status === 'SUBMITTED').length);
 
 	// Deep article extractor helper
 	function extractArticlesDeep(obj: any): any[] {
@@ -98,7 +98,7 @@
 	}
 
 	// Parse patch_json safely
-	$: parsedPatchData = (() => {
+	let parsedPatchData = $derived((() => {
 		if (!selectedProposal || !selectedProposal.patch_json) return null;
 		try {
 			if (typeof selectedProposal.patch_json === 'object') {
@@ -108,16 +108,16 @@
 		} catch (e) {
 			return { raw: selectedProposal.patch_json };
 		}
-	})();
+	})());
 
-	$: prettyJsonString = (() => {
+	let prettyJsonString = $derived((() => {
 		if (!parsedPatchData) return selectedProposal?.patch_json || '';
 		return JSON.stringify(parsedPatchData, null, 2);
-	})();
+	})());
 
-	$: extractedArticlesList = extractArticlesDeep(parsedPatchData);
+	let extractedArticlesList = $derived(extractArticlesDeep(parsedPatchData));
 
-	$: filteredExtractedArticles = extractedArticlesList.filter((art: any) => {
+	let filteredExtractedArticles = $derived(extractedArticlesList.filter((art: any) => {
 		if (!modalArticlesSearch) return true;
 		const q = modalArticlesSearch.toLowerCase();
 		return (
@@ -125,13 +125,13 @@
 			(art.rubrica && art.rubrica.toLowerCase().includes(q)) ||
 			(art.text && art.text.toLowerCase().includes(q))
 		);
-	});
+	}));
 
-	$: totalArticlesPages = Math.ceil(filteredExtractedArticles.length / articlesPerPage) || 1;
-	$: paginatedExtractedArticles = filteredExtractedArticles.slice(
+	let totalArticlesPages = $derived(Math.ceil(filteredExtractedArticles.length / articlesPerPage) || 1);
+	let paginatedExtractedArticles = $derived(filteredExtractedArticles.slice(
 		(modalArticlesPage - 1) * articlesPerPage,
 		modalArticlesPage * articlesPerPage
-	);
+	));
 
 	async function saveProposal() {
 		if (!title.trim() || !reason.trim()) return;
@@ -217,7 +217,7 @@
 		</div>
 
 		<button
-			on:click={() => fetchProposals()}
+			onclick={() => fetchProposals()}
 			class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-[#57534E] hover:text-[#7A2222] bg-[#FAF6F0] hover:bg-[#F5EBE6] rounded-xl border border-[#E7DFD5] transition-all self-start sm:self-auto font-medium"
 		>
 			<RefreshCw class="w-3.5 h-3.5" />
@@ -229,21 +229,21 @@
 	<div class="flex items-center gap-2 border-b border-[#E7DFD5] pb-3 overflow-x-auto">
 		<span class="text-xs font-semibold text-[#1C1917] mr-1">Filtro:</span>
 		<button
-			on:click={() => (activeFilter = 'all')}
+			onclick={() => (activeFilter = 'all')}
 			class="px-3 py-1.5 rounded-xl text-xs font-semibold transition-all whitespace-nowrap {activeFilter === 'all' ? 'bg-[#7A2222] text-white shadow-xs' : 'bg-[#FAF6F0] text-[#57534E] hover:bg-[#F5EBE6] border border-[#E7DFD5]'}"
 		>
 			Tutte le Proposte ({$proposalsStore.length})
 		</button>
 
 		<button
-			on:click={() => (activeFilter = 'submitted')}
+			onclick={() => (activeFilter = 'submitted')}
 			class="px-3 py-1.5 rounded-xl text-xs font-semibold transition-all whitespace-nowrap {activeFilter === 'submitted' ? 'bg-emerald-700 text-white shadow-xs' : 'bg-emerald-50 text-emerald-900 hover:bg-emerald-100 border border-emerald-300'}"
 		>
 			Sottomesse al Server ({submittedCount})
 		</button>
 
 		<button
-			on:click={() => (activeFilter = 'draft')}
+			onclick={() => (activeFilter = 'draft')}
 			class="px-3 py-1.5 rounded-xl text-xs font-semibold transition-all whitespace-nowrap {activeFilter === 'draft' ? 'bg-amber-700 text-white shadow-xs' : 'bg-amber-50 text-amber-900 hover:bg-amber-100 border border-amber-300'}"
 		>
 			Bozze Locali ({draftCount})
@@ -254,7 +254,7 @@
 		
 		<!-- Create Proposal Form -->
 		<Card title="Nuova Proposta di Modifica" subtitle="Crea bozza locale">
-			<form on:submit|preventDefault={saveProposal} class="space-y-3 mt-2">
+			<form onsubmit={saveProposal} class="space-y-3 mt-2">
 				<div>
 					<label for="prop-title" class="text-xs text-[#1C1917] font-semibold block mb-1">Titolo Proposta:</label>
 					<input
@@ -334,12 +334,12 @@
 								<span class="text-[#78716C] font-mono text-[11px]">Target: {prop.target_type} ({prop.target_id || 'Generico'})</span>
 								
 								<div class="flex items-center gap-2">
-									<Button variant="outline" size="sm" on:click={() => viewProposalDetail(prop)}>
+									<Button variant="outline" size="sm" onclick={() => viewProposalDetail(prop)}>
 										<Eye class="w-3 h-3" /> Ispeziona Proposta
 									</Button>
 
 									{#if prop.status !== 'SUBMITTED'}
-										<Button variant="primary" size="sm" on:click={() => openSubmitModal(prop.id)}>
+										<Button variant="primary" size="sm" onclick={() => openSubmitModal(prop.id)}>
 											<Send class="w-3 h-3" /> Sottometti a Civitas
 										</Button>
 									{/if}
@@ -387,8 +387,8 @@
 			{/if}
 
 			<div class="flex items-center justify-end gap-3 pt-2">
-				<Button variant="outline" size="sm" on:click={() => (submitModalProposalId = '')}>Annulla</Button>
-				<Button variant="primary" size="sm" on:click={submitProposalToServer}>Conferma ed Invia</Button>
+				<Button variant="outline" size="sm" onclick={() => (submitModalProposalId = '')}>Annulla</Button>
+				<Button variant="primary" size="sm" onclick={submitProposalToServer}>Conferma ed Invia</Button>
 			</div>
 		</div>
 	</div>
@@ -413,7 +413,7 @@
 					<span class="text-xs font-mono text-[#78716C]">ID Locale: {selectedProposal.id}</span>
 				</div>
 
-				<button on:click={() => (showDetailModal = false)} class="p-1.5 rounded-xl text-[#78716C] hover:bg-[#E7DFD5]/50 transition-all">
+				<button onclick={() => (showDetailModal = false)} class="p-1.5 rounded-xl text-[#78716C] hover:bg-[#E7DFD5]/50 transition-all">
 					<X class="w-5 h-5" />
 				</button>
 			</div>
@@ -421,7 +421,7 @@
 			<!-- Tab Navigation Controls -->
 			<div class="flex items-center gap-3 px-6 pt-4 border-b border-[#E7DFD5] bg-white">
 				<button
-					on:click={() => (modalTab = 'human')}
+					onclick={() => (modalTab = 'human')}
 					class="flex items-center gap-2 pb-2.5 text-xs font-bold transition-all border-b-2 {modalTab === 'human' ? 'border-[#7A2222] text-[#7A2222]' : 'border-transparent text-[#78716C] hover:text-[#1C1917]'}"
 				>
 					<User class="w-3.5 h-3.5" />
@@ -429,7 +429,7 @@
 				</button>
 
 				<button
-					on:click={() => (modalTab = 'json')}
+					onclick={() => (modalTab = 'json')}
 					class="flex items-center gap-2 pb-2.5 text-xs font-bold transition-all border-b-2 {modalTab === 'json' ? 'border-[#7A2222] text-[#7A2222]' : 'border-transparent text-[#78716C] hover:text-[#1C1917]'}"
 				>
 					<FileCode class="w-3.5 h-3.5" />
@@ -489,7 +489,7 @@
 										type="text"
 										placeholder="Filtra articolo (es. Art. 143)..."
 										bind:value={modalArticlesSearch}
-										on:input={() => (modalArticlesPage = 1)}
+										oninput={() => (modalArticlesPage = 1)}
 										class="w-full pl-8 pr-3 py-1.5 text-xs bg-white rounded-lg border border-[#E7DFD5] focus:outline-none focus:border-[#7A2222]"
 									/>
 								</div>
@@ -499,7 +499,7 @@
 										<span class="text-[11px] text-[#78716C]">Per pagina:</span>
 										<select
 											bind:value={articlesPerPage}
-											on:change={() => (modalArticlesPage = 1)}
+											onchange={() => (modalArticlesPage = 1)}
 											class="bg-white border border-[#E7DFD5] rounded-lg px-2 py-1 text-xs text-[#1C1917] focus:outline-none"
 										>
 											<option value={15}>15</option>
@@ -515,7 +515,7 @@
 
 									<div class="flex items-center gap-1">
 										<button
-											on:click={() => (modalArticlesPage = Math.max(1, modalArticlesPage - 1))}
+											onclick={() => (modalArticlesPage = Math.max(1, modalArticlesPage - 1))}
 											disabled={modalArticlesPage === 1}
 											class="p-1.5 rounded-lg border border-[#E7DFD5] hover:bg-white disabled:opacity-40 transition-colors"
 											title="Pagina precedente"
@@ -524,7 +524,7 @@
 										</button>
 
 										<button
-											on:click={() => (modalArticlesPage = Math.min(totalArticlesPages, modalArticlesPage + 1))}
+											onclick={() => (modalArticlesPage = Math.min(totalArticlesPages, modalArticlesPage + 1))}
 											disabled={modalArticlesPage === totalArticlesPages}
 											class="p-1.5 rounded-lg border border-[#E7DFD5] hover:bg-white disabled:opacity-40 transition-colors"
 											title="Pagina successiva"
@@ -537,20 +537,80 @@
 
 							<div class="space-y-3">
 								{#each paginatedExtractedArticles as art}
-									{@const isAbrogated = art.status === 'ABROGATO' || (art.rubrica && art.rubrica.includes('ABROGATO')) || (art.text && art.text.includes('ABROGATO'))}
+									{@const isAbrogated = art.status === 'REPEALED' || art.status === 'ABROGATO' || (art.rubrica && art.rubrica.includes('ABROGATO')) || (art.text && art.text.includes('ABROGATO'))}
+									{@const artVersions = (parsedPatchData?.article_versions || []).filter((v: any) => v.article_id === art.id)}
 									<div class="p-3.5 rounded-xl border transition-all {isAbrogated ? 'bg-red-50/50 border-red-200' : 'bg-[#FAF6F0] border-[#E7DFD5]'}">
 										<div class="flex items-center justify-between mb-1.5 gap-2">
 											<div class="flex items-center gap-2">
 												<span class="font-mono text-xs font-bold text-[#7A2222]">{art.article || 'Articolo'}</span>
 												{#if isAbrogated}
-													<span class="px-2 py-0.5 text-[10px] font-bold rounded-md bg-red-100 text-red-800 border border-red-300 uppercase">
-														Abrogato
-													</span>
+													<span class="px-1.5 py-0.5 text-[10px] font-bold bg-rose-200 text-rose-900 rounded-md uppercase tracking-wide">Abrogato</span>
+												{:else}
+													<span class="px-1.5 py-0.5 text-[10px] font-bold bg-emerald-200 text-emerald-900 rounded-md uppercase tracking-wide">Vigente</span>
+												{/if}
+												{#if artVersions.length > 0}
+													<span class="px-1.5 py-0.5 text-[10px] font-semibold bg-indigo-100 text-indigo-800 rounded-md">{artVersions.length} {artVersions.length === 1 ? 'versione' : 'versioni'}</span>
 												{/if}
 											</div>
 											<span class="text-[11px] font-serif font-semibold text-[#1C1917]">{art.rubrica || ''}</span>
 										</div>
-										<p class="text-xs text-[#57534E] leading-relaxed font-serif whitespace-pre-line">{art.text || ''}</p>
+										<p class="text-xs text-[#57534E] leading-relaxed font-serif whitespace-pre-line {isAbrogated ? 'line-through opacity-60' : ''}">{art.text || ''}</p>
+
+										{#if artVersions.length > 1}
+											<details class="mt-3">
+												<summary class="text-[11px] text-indigo-700 font-semibold cursor-pointer hover:underline">📜 Mostra {artVersions.length} versioni storiche</summary>
+												<div class="mt-2 space-y-3 pl-3 border-l-2 border-indigo-200">
+													{#each artVersions as ver, vIdx}
+														<div class="bg-white/60 rounded-lg p-3 border border-[#E7DFD5]/60">
+															<div class="flex items-center justify-between mb-1.5">
+																<span class="font-semibold text-[11px] {ver.status === 'REPEALED' ? 'text-rose-700' : 'text-emerald-700'}">
+																	{ver.version_label}
+																</span>
+																<span class="text-[10px] text-[#78716C]">
+																	{ver.valid_from}{ver.valid_to ? ` → ${ver.valid_to}` : ' → oggi'}
+																</span>
+															</div>
+															<p class="text-[11px] text-[#57534E] leading-relaxed font-serif {ver.status === 'REPEALED' ? 'italic opacity-70' : ''}">{ver.text}</p>
+
+															{#if vIdx > 0}
+																{@const prevVer = artVersions[vIdx - 1]}
+																{@const prevText = (prevVer.text || '').trim()}
+																{@const currText = (ver.text || '').trim()}
+																{#if prevText !== currText}
+																	<details class="mt-2">
+																		<summary class="text-[10px] text-amber-700 font-semibold cursor-pointer hover:underline">
+																			🔄 Differenze rispetto a {prevVer.version_label}
+																		</summary>
+																		<div class="mt-1.5 bg-[#1C1917] rounded-lg p-2.5 font-mono text-[10px] leading-relaxed overflow-x-auto max-h-40 overflow-y-auto">
+																			{#if ver.status === 'REPEALED' && (currText.includes('ABROGATO') || currText.includes('ABROGATA'))}
+																				<div class="text-rose-400">- {prevText.substring(0, 200)}{prevText.length > 200 ? '...' : ''}</div>
+																				<div class="text-emerald-400 mt-1">+ {currText}</div>
+																			{:else}
+																				{#each currText.split('. ') as sentence, sIdx}
+																					{@const prevSentences = prevText.split('. ')}
+																					{#if sIdx < prevSentences.length && sentence.trim() !== prevSentences[sIdx]?.trim()}
+																						<div class="text-rose-400">- {prevSentences[sIdx]?.trim()}.</div>
+																						<div class="text-emerald-400">+ {sentence.trim()}.</div>
+																					{:else if sIdx >= prevSentences.length}
+																						<div class="text-emerald-400">+ {sentence.trim()}.</div>
+																					{:else}
+																						<div class="text-stone-500">  {sentence.trim()}.</div>
+																					{/if}
+																				{/each}
+																			{/if}
+																		</div>
+																	</details>
+																{/if}
+															{/if}
+														</div>
+													{/each}
+												</div>
+											</details>
+										{:else if artVersions.length === 1}
+											<div class="mt-2 text-[10px] text-[#78716C]">
+												📅 Validità: {artVersions[0].valid_from}{artVersions[0].valid_to ? ` → ${artVersions[0].valid_to}` : ' → oggi'}
+											</div>
+										{/if}
 									</div>
 								{/each}
 							</div>
@@ -564,7 +624,7 @@
 
 									<div class="flex items-center gap-1.5">
 										<button
-											on:click={() => (modalArticlesPage = Math.max(1, modalArticlesPage - 1))}
+											onclick={() => (modalArticlesPage = Math.max(1, modalArticlesPage - 1))}
 											disabled={modalArticlesPage === 1}
 											class="px-2.5 py-1 rounded-lg border border-[#E7DFD5] bg-[#FAF6F0] hover:bg-white disabled:opacity-40 text-xs"
 										>
@@ -574,7 +634,7 @@
 										<span class="px-2 font-mono font-bold text-[#7A2222]">{modalArticlesPage} / {totalArticlesPages}</span>
 
 										<button
-											on:click={() => (modalArticlesPage = Math.min(totalArticlesPages, modalArticlesPage + 1))}
+											onclick={() => (modalArticlesPage = Math.min(totalArticlesPages, modalArticlesPage + 1))}
 											disabled={modalArticlesPage === totalArticlesPages}
 											class="px-2.5 py-1 rounded-lg border border-[#E7DFD5] bg-[#FAF6F0] hover:bg-white disabled:opacity-40 text-xs"
 										>
@@ -599,7 +659,7 @@
 							</span>
 
 							<button
-								on:click={copyJsonToClipboard}
+								onclick={copyJsonToClipboard}
 								class="inline-flex items-center gap-1.5 px-3 py-1 text-xs bg-[#FAF6F0] hover:bg-[#F5EBE6] text-[#57534E] hover:text-[#7A2222] rounded-xl border border-[#E7DFD5] transition-all font-mono font-medium"
 							>
 								{#if copiedJson}
@@ -620,10 +680,10 @@
 
 			<!-- Modal Footer -->
 			<div class="p-4 border-t border-[#E7DFD5] bg-[#FAF6F0] flex items-center justify-between">
-				<Button variant="outline" size="sm" on:click={() => (showDetailModal = false)}>Chiudi</Button>
+				<Button variant="outline" size="sm" onclick={() => (showDetailModal = false)}>Chiudi</Button>
 
 				{#if selectedProposal.status !== 'SUBMITTED'}
-					<Button variant="primary" size="sm" on:click={() => { showDetailModal = false; openSubmitModal(selectedProposal.id); }}>
+					<Button variant="primary" size="sm" onclick={() => { showDetailModal = false; openSubmitModal(selectedProposal.id); }}>
 						<Send class="w-3.5 h-3.5" /> Sottometti al Server Civitas
 					</Button>
 				{/if}

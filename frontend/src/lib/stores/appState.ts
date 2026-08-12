@@ -1,6 +1,8 @@
 import { writable } from 'svelte/store';
 
-export const API_BASE = 'http://localhost:8069/api';
+export const API_BASE = typeof window !== 'undefined'
+	? '/api/v1'
+	: 'http://localhost:8069/api/v1';
 
 export interface AppSettings {
 	civitas_mode: string;

@@ -4,77 +4,274 @@
 		fetchTasks,
 		fetchTaskDetail,
 		runTask,
+		resetTask,
 		submitTaskToServer,
 		type LocalTaskItem,
 		type TaskResult
 	} from '$lib/stores/activitiesStore';
 	import { serverStatusStore, settingsStore, fetchServerStatus } from '$lib/stores/appState';
+	import { ollamaStatusStore } from '$lib/stores/ollamaStore';
 
 
 	import { onMount, onDestroy } from 'svelte';
-	import Card from '$lib/components/ui/Card.svelte';
-	import Badge from '$lib/components/ui/Badge.svelte';
-	import Button from '$lib/components/ui/Button.svelte';
+	import ConfirmModal from '$lib/components/ui/ConfirmModal.svelte';
 	import {
-		CheckSquare,
-		Play,
-		Filter,
 		RefreshCw,
-		BookOpen,
-		Terminal,
-		Eye,
-		EyeOff,
 		X,
-		FileText,
 		CheckCircle2,
-		Clock,
-		Sparkles,
-		Send,
-		Search,
-		ChevronLeft,
-		ChevronRight,
-		Lock,
-		KeyRound,
-		AlertTriangle
+		AlertTriangle,
+		Search
 	} from 'lucide-svelte';
 
+	import TaskFilterBar from '$lib/components/activities/TaskFilterBar.svelte';
+	import TaskCard from '$lib/components/activities/TaskCard.svelte';
+	import TaskDetailModal from '$lib/components/activities/TaskDetailModal.svelte';
+	import SubmitTokenModal from '$lib/components/activities/SubmitTokenModal.svelte';
+	import AbrogationCheckModal from '$lib/components/activities/AbrogationCheckModal.svelte';
 
-	let activeFilter = 'all'; // 'all' | 'pending' | 'completed' | 'submitted'
-	let activeTypeFilter = 'all'; // 'all' | 'DOWNLOAD_ARTICLES' | 'GENERATE_MENTIONS' | 'CHECK_UPDATES'
-	let taskSearchQuery = '';
+	let activeFilter = $state('all'); // 'all' | 'pending' | 'completed' | 'submitted'
+	let activeTypeFilter = $state('all'); // 'all' | 'DOWNLOAD_ARTICLES' | 'GENERATE_MENTIONS' | 'CHECK_UPDATES'
+	let taskSearchQuery = $state('');
+	let activeModalTab = $state('articles'); // 'articles' | 'linked_laws' | 'versions' | 'changes'
+	let selectedTaskDetail = $state<LocalTaskItem | null>(null);
 
-	let runningId = '';
-	let submittingId = '';
-	let submitMessage = '';
-	let submitMessageType: 'success' | 'error' = 'success';
-	let selectedTaskDetail: LocalTaskItem | null = null;
+	let linkedLawsList = $derived((selectedTaskDetail?.result?.linked_laws || []).filter((law: any) => {
+		const lawId = law.id || law.task_id;
+		const currId = (selectedTaskDetail as any)?.task_id || selectedTaskDetail?.id;
+		const currTitle = selectedTaskDetail?.title || '';
+		return lawId !== currId && law.title?.trim().toUpperCase() !== currTitle?.trim().toUpperCase();
+	}));
+	let articleVersionsList = $derived(selectedTaskDetail?.result?.article_versions || []);
+	let normativeChangesList = $derived(selectedTaskDetail?.result?.normative_changes || []);
+	let linkedLawsAudit = $derived(selectedTaskDetail?.result?.linked_laws_audit);
 
-	let showModal = false;
+	let updatedIncomingLinksList = $derived((() => {
+		if (!selectedTaskDetail) return [];
+		const currTitle = (selectedTaskDetail.title || '').toUpperCase();
+		const currId = selectedTaskDetail.id;
+		const patchArticles = selectedTaskDetail.result?.articles || [];
+
+		const localAbrogatingMap: Record<string, string> = {};
+		for (const art of patchArticles) {
+			const aNum = art.article || (art.numero ? `Art. ${art.numero}` : '');
+			const aTxt = (art.text || '').toUpperCase();
+			if (aTxt.includes('ABROGAT') || aTxt.includes('DISPOSIZION') || aTxt.includes('PRELEGGI') || aTxt.includes('CODICE CIVILE')) {
+				for (let n = 1; n <= 31; n++) {
+					const txtNoSp = aTxt.replace(/\\s+/g, '');
+					if (txtNoSp.includes(`ARTICOLO${n}`) || txtNoSp.includes(`ART.${n}`) || txtNoSp.includes(`DA${n}`) || txtNoSp.includes(`ARTICOLIDA${n}`)) {
+						localAbrogatingMap[`Art. ${n}`] = aNum;
+					}
+				}
+			}
+		}
+
+		const results: any[] = [];
+		const titleTokens = currTitle.split(/[\\s,\\.-]+/).filter((tok: string) => tok.length >= 3 && !['LEGGE', 'DECRETO', 'DEL', 'DELLA', 'N.'].includes(tok));
+
+		for (const otherTask of ($tasksStore || [])) {
+			if (otherTask.id === currId) continue;
+			const oLinked = otherTask.result?.linked_laws || [];
+			for (const law of oLinked) {
+				const lTitle = (law.title || '').toUpperCase();
+				if (titleTokens.length > 0 && titleTokens.every((tok: string) => lTitle.includes(tok))) {
+					const tArts = law.target_articles || [law.target_article].filter(Boolean);
+					for (const tArt of tArts) {
+						const srcArt = localAbrogatingMap[tArt] || law.source_law_article;
+						results.push({
+							other_task_title: otherTask.title,
+							target_article: tArt,
+							source_law_article: srcArt,
+							reason: srcArt 
+								? `L'articolo ${tArt} del task '${otherTask.title}' viene sanato ed inserito il riferimento puntuale a ${srcArt}.`
+								: `L'articolo ${tArt} del task '${otherTask.title}' viene collegato alla legge di questo task.`
+						});
+					}
+				}
+			}
+		}
+		return results;
+	})());
+
+	let hoverPreviewData = $state<any>(null);
+	let hoverPreviewPos = $state({ x: 0, y: 0 });
+	let isHoveringBadge = $state(false);
+
+	function handleArticleBadgeHover(event: MouseEvent, sourceArtName: string, lawItem: any) {
+		const lTitle = lawItem?.title || lawItem || '';
+		let foundText = '';
+		let foundRubrica = 'Disposizione abrogativa / di rinvio';
+
+		const matchingTask = ($tasksStore || []).find((t: any) => 
+			t.title?.toUpperCase() === lTitle.toUpperCase() || t.id === lawItem?.id
+		);
+
+		if (matchingTask && matchingTask.result?.articles) {
+			const artObj = matchingTask.result.articles.find((a: any) => 
+				a.article === sourceArtName || a.numero === sourceArtName.replace('Art.', '').trim()
+			);
+			if (artObj) {
+				foundText = artObj.text || '';
+				if (artObj.rubrica) foundRubrica = artObj.rubrica;
+			}
+		}
+
+		if (!foundText) {
+			foundText = `${sourceArtName}.\\nTesto della norma abrogante da acquisire o in fase di caricamento.`;
+		}
+
+		const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+		hoverPreviewPos = {
+			x: rect.left + window.scrollX,
+			y: rect.bottom + window.scrollY + 6
+		};
+		hoverPreviewData = {
+			sourceArtName,
+			lawTitle: lTitle,
+			rubrica: foundRubrica,
+			text: foundText
+		};
+		isHoveringBadge = true;
+	}
+
+	let repealingArticle = $derived(modalArticles.find((a: any) => 
+		(a.text?.toUpperCase().includes('SONO ABROGATI') || 
+		 a.text?.toUpperCase().includes('È ABROGATO') || 
+		 a.rubrica?.toUpperCase().includes('ABROGAZIONE'))
+	));
+
+	function handleArticleBadgeLeave() {
+		isHoveringBadge = false;
+	}
+
+	function formatNormativeText(rawText: string | undefined): string {
+		if (!rawText) return '';
+		return rawText
+			.replace(/\r\n/g, '\n')
+			.replace(/\s*(-{3,})/g, '\n\n$1')
+			.replace(/\s*(AGGIORNAMENTO)/gi, '\nAGGIORNAMENTO')
+			.replace(/(\(\([^\)]+\)\))/g, '\n$1')
+			.replace(/\n{3,}/g, '\n\n')
+			.trim();
+	}
+
+	let runningId = $state('');
+	let submittingId = $state('');
+	let submitMessage = $state('');
+	let submitMessageType = $state<'success' | 'error'>('success');
+	let downloadingLawsMap = $state<Record<string, { status: string; progress: number }>>({});
+	let verifyingLlmMap = $state<Record<string, boolean>>({});
+
+	// Abrogation check modal state
+	let abrogationModal = $state<{
+		taskId: string;
+		lawId: string;
+		targetArticle: string;
+		articleText: string;
+		taskTitle: string;
+	} | null>(null);
+
+	function doubleCheckAbrogationLlm(taskId: string, lawId: string, targetArticle: string, e?: Event) {
+		if (e) e.stopPropagation();
+		// Find article text from current task detail
+		const artVersions = (selectedTaskDetail?.result?.article_versions || []).filter(
+			(v: any) => v.article_id === lawId
+		);
+		const lastVer = artVersions[artVersions.length - 1];
+		const arts = selectedTaskDetail?.result?.articles || [];
+		const artObj = arts.find((a: any) => a.id === lawId || a.article === targetArticle);
+		const articleText = lastVer?.text || artObj?.text || '';
+
+		abrogationModal = {
+			taskId,
+			lawId,
+			targetArticle,
+			articleText,
+			taskTitle: selectedTaskDetail?.title || ''
+		};
+	}
+
+	async function executeLinkedLawInline(lawId: string, e?: Event) {
+		if (e) e.stopPropagation();
+		downloadingLawsMap = { ...downloadingLawsMap, [lawId]: { status: 'RUNNING', progress: 20 } };
+
+		try {
+			await runTask(lawId);
+			downloadingLawsMap = { ...downloadingLawsMap, [lawId]: { status: 'RUNNING', progress: 60 } };
+
+			for (let attempt = 0; attempt < 8; attempt++) {
+				await new Promise((r) => setTimeout(r, 450));
+				const detail = await fetchTaskDetail(lawId);
+				if (detail && (detail.status === 'COMPLETED' || detail.status === 'SUBMITTED')) {
+					downloadingLawsMap = { ...downloadingLawsMap, [lawId]: { status: 'COMPLETED', progress: 100 } };
+					break;
+				}
+			}
+			downloadingLawsMap = { ...downloadingLawsMap, [lawId]: { status: 'COMPLETED', progress: 100 } };
+
+			if (selectedTaskDetail) {
+				const updatedDetail = await fetchTaskDetail(selectedTaskDetail.id);
+				if (updatedDetail) selectedTaskDetail = updatedDetail;
+			}
+		} catch (err) {
+			downloadingLawsMap = { ...downloadingLawsMap, [lawId]: { status: 'ERROR', progress: 0 } };
+		}
+	}
+
+	let showModal = $state(false);
 	let pollInterval: any = null;
 
 	// Submit Auth Modal state
-	let submitTokenModalTaskId = '';
-	let submitTokenInput = '';
-	let submitModalError = '';
-	let showModalToken = false;
+	let submitTokenModalTaskId = $state('');
+	let submitTokenInput = $state('');
+	let submitModalError = $state('');
+	let showModalToken = $state(false);
 
 
 	// Modal Articles Pagination & Search
-	let articleSearchQuery = '';
-	let articlesPage = 1;
+	let articleSearchQuery = $state('');
+	let articlesPage = $state(1);
 	const articlesPerPage = 15;
+
+	let globalPollInterval: any = null;
+	let logsContainer = $state<HTMLElement | null>(null);
+	let userScrolledUp = $state(false);
+
+	function handleLogsScroll() {
+		if (!logsContainer) return;
+		const distanceFromBottom = logsContainer.scrollHeight - logsContainer.scrollTop - logsContainer.clientHeight;
+		userScrolledUp = distanceFromBottom > 35;
+	}
+
+	$effect(() => {
+		if (selectedTaskDetail?.logs && logsContainer && !userScrolledUp) {
+			setTimeout(() => {
+				if (logsContainer && !userScrolledUp) {
+					logsContainer.scrollTop = logsContainer.scrollHeight;
+				}
+			}, 30);
+		}
+	});
 
 	onMount(() => {
 		fetchTasks();
+		globalPollInterval = setInterval(() => {
+			fetchTasks();
+			if (selectedTaskDetail && selectedTaskDetail.status === 'IN_PROGRESS') {
+				fetchTaskDetail(selectedTaskDetail.id).then((updated) => {
+					if (updated) selectedTaskDetail = updated;
+				});
+			}
+		}, 500);
 	});
 
 	onDestroy(() => {
 		if (pollInterval) clearInterval(pollInterval);
+		if (globalPollInterval) clearInterval(globalPollInterval);
 	});
 
-	$: filteredTasks = $tasksStore.filter((t) => {
+	let filteredTasks = $derived($tasksStore.filter((t) => {
 		if (activeFilter === 'pending' && (t.status === 'COMPLETED' || t.status === 'SUBMITTED')) return false;
-		if (activeFilter === 'completed' && (t.status !== 'COMPLETED' && t.status !== 'SUBMITTED')) return false;
+		if (activeFilter === 'completed' && (t.status !== 'COMPLETED' && t.status !== 'SUBMITTED' && t.status !== 'IN_PROGRESS')) return false;
 		if (activeFilter === 'submitted' && t.status !== 'SUBMITTED') return false;
 
 		if (activeTypeFilter !== 'all' && t.task_type !== activeTypeFilter) return false;
@@ -88,27 +285,18 @@
 			);
 		}
 		return true;
-	});
+	}));
 
-	$: pendingCount = $tasksStore.filter((t) => t.status !== 'COMPLETED' && t.status !== 'SUBMITTED').length;
-	$: completedCount = $tasksStore.filter((t) => t.status === 'COMPLETED' || t.status === 'SUBMITTED').length;
-	$: submittedCount = $tasksStore.filter((t) => t.status === 'SUBMITTED').length;
+	let pendingCount = $derived($tasksStore.filter((t) => t.status !== 'COMPLETED' && t.status !== 'SUBMITTED').length);
+	let completedCount = $derived($tasksStore.filter((t) => t.status === 'COMPLETED' || t.status === 'SUBMITTED').length);
+	let submittedCount = $derived($tasksStore.filter((t) => t.status === 'SUBMITTED').length);
 
-	$: downloadTypeCount = $tasksStore.filter((t) => t.task_type === 'DOWNLOAD_ARTICLES').length;
-	$: mentionsTypeCount = $tasksStore.filter((t) => t.task_type === 'GENERATE_MENTIONS').length;
-	$: updatesTypeCount = $tasksStore.filter((t) => t.task_type === 'CHECK_UPDATES').length;
+	let downloadTypeCount = $derived($tasksStore.filter((t) => t.task_type === 'DOWNLOAD_ARTICLES').length);
+	let mentionsTypeCount = $derived($tasksStore.filter((t) => t.task_type === 'GENERATE_MENTIONS').length);
+	let updatesTypeCount = $derived($tasksStore.filter((t) => t.task_type === 'CHECK_UPDATES').length);
 
-	function formatTaskTypeLabel(type: string): string {
-		if (type === 'DOWNLOAD_ARTICLES') return 'Scaricamento Articoli';
-		if (type === 'GENERATE_MENTIONS') return 'Menzioni & Grafo';
-		if (type === 'CHECK_UPDATES') return 'Verifica Fonti';
-		return type;
-	}
-
-
-
-	$: modalArticles = (selectedTaskDetail?.result?.articles || []) as any[];
-	$: filteredModalArticles = modalArticles.filter((a) => {
+	let modalArticles = $derived((selectedTaskDetail?.result?.articles || []) as any[]);
+	let filteredModalArticles = $derived(modalArticles.filter((a) => {
 		if (!articleSearchQuery) return true;
 		const q = articleSearchQuery.toLowerCase();
 		return (
@@ -116,24 +304,57 @@
 			a.rubrica.toLowerCase().includes(q) ||
 			a.text.toLowerCase().includes(q)
 		);
-	});
-	$: totalPages = Math.ceil(filteredModalArticles.length / articlesPerPage) || 1;
-	$: paginatedArticles = filteredModalArticles.slice(
+	}));
+	let totalPages = $derived(Math.ceil(filteredModalArticles.length / articlesPerPage) || 1);
+	let paginatedArticles = $derived(filteredModalArticles.slice(
 		(articlesPage - 1) * articlesPerPage,
 		articlesPage * articlesPerPage
-	);
+	));
 
-	async function openTaskDetail(taskId: string) {
+	let modalTaskHistory = $state<LocalTaskItem[]>([]);
+	let isLoadingDetail = $state(false);
+	let loadingDetailTaskId = $state('');
+
+	async function openTaskDetail(taskId: string, isBackNavigation: boolean = false) {
 		submitMessage = '';
 		articleSearchQuery = '';
 		articlesPage = 1;
-		const detail = await fetchTaskDetail(taskId);
-		if (detail) {
-			selectedTaskDetail = detail;
-			showModal = true;
+		activeModalTab = 'articles';
+		userScrolledUp = false;
 
-			if (detail.status === 'IN_PROGRESS') {
-				startPollingDetail(taskId);
+		if (selectedTaskDetail && !isBackNavigation && selectedTaskDetail.id !== taskId) {
+			modalTaskHistory.push(selectedTaskDetail);
+		}
+
+		// Instant opening with store data if available
+		const existingInStore = ($tasksStore || []).find((t) => t.id === taskId);
+		if (existingInStore) {
+			selectedTaskDetail = existingInStore;
+		}
+
+		showModal = true;
+		isLoadingDetail = true;
+		loadingDetailTaskId = taskId;
+
+		try {
+			const detail = await fetchTaskDetail(taskId);
+			if (detail) {
+				selectedTaskDetail = detail;
+				if (detail.status === 'IN_PROGRESS' || detail.status === 'STALE') {
+					startPollingDetail(taskId);
+				}
+			}
+		} finally {
+			isLoadingDetail = false;
+			loadingDetailTaskId = '';
+		}
+	}
+
+	function goBackModalHistory() {
+		if (modalTaskHistory.length > 0) {
+			const prevTask = modalTaskHistory.pop();
+			if (prevTask) {
+				openTaskDetail(prevTask.id, true);
 			}
 		}
 	}
@@ -141,32 +362,88 @@
 	function closeModal() {
 		showModal = false;
 		selectedTaskDetail = null;
+		modalTaskHistory = [];
 		submitMessage = '';
 		articleSearchQuery = '';
 		articlesPage = 1;
+		isLoadingDetail = false;
+		loadingDetailTaskId = '';
 		if (pollInterval) clearInterval(pollInterval);
 	}
 
 	function startPollingDetail(taskId: string) {
 		if (pollInterval) clearInterval(pollInterval);
+		const startTime = Date.now();
 		pollInterval = setInterval(async () => {
 			const updated = await fetchTaskDetail(taskId);
 			if (updated) {
 				selectedTaskDetail = updated;
 				await fetchTasks();
-				if (updated.status === 'COMPLETED' || updated.status === 'SUBMITTED' || updated.status === 'FAILED') {
+				if ((updated.status === 'COMPLETED' || updated.status === 'SUBMITTED' || updated.status === 'FAILED') && (Date.now() - startTime > 1500)) {
 					clearInterval(pollInterval);
 				}
 			}
-		}, 800);
+		}, 500);
 	}
 
-	async function executeTask(id: string, event?: Event) {
+	let showConfirmResetModal = $state(false);
+	let confirmTaskId = $state('');
+	let confirmTaskTitle = $state('');
+
+	function requestTaskExecution(id: string, resume: boolean = true, event?: Event) {
+		if (event) event.stopPropagation();
+		const targetTask = ($tasksStore || []).find((t) => t.id === id) || (selectedTaskDetail?.id === id ? selectedTaskDetail : null);
+		if (resume || !targetTask || (!targetTask.result && targetTask.progress === 0 && targetTask.status !== 'COMPLETED')) {
+			executeTask(id, resume);
+		} else {
+			confirmTaskId = id;
+			confirmTaskTitle = targetTask.title || 'Attività';
+			showConfirmResetModal = true;
+		}
+	}
+
+	async function handleConfirmResetExecution() {
+		const taskId = confirmTaskId;
+		showConfirmResetModal = false;
+		if (taskId) {
+			await executeTask(taskId, false);
+		}
+	}
+
+	async function executeTask(id: string, resume: boolean = true, event?: Event) {
 		if (event) event.stopPropagation();
 		runningId = id;
-		await runTask(id);
-		await openTaskDetail(id);
-		runningId = '';
+		activeFilter = 'all';
+		taskSearchQuery = '';
+		if (selectedTaskDetail && selectedTaskDetail.id === id) {
+			selectedTaskDetail = {
+				...selectedTaskDetail,
+				status: 'IN_PROGRESS',
+				progress: resume ? selectedTaskDetail.progress : 0,
+				logs: resume ? selectedTaskDetail.logs : '🚀 Avvio riesecuzione task...\\n',
+				result: resume ? selectedTaskDetail.result : null
+			};
+		}
+		try {
+			await runTask(id, resume);
+			startPollingDetail(id);
+		} finally {
+			runningId = '';
+		}
+	}
+
+	async function handleResetTask(id: string, event?: Event) {
+		if (event) event.stopPropagation();
+		runningId = id;
+		try {
+			await resetTask(id);
+			if (selectedTaskDetail && selectedTaskDetail.id === id) {
+				selectedTaskDetail = await fetchTaskDetail(id);
+			}
+			await fetchTasks();
+		} finally {
+			runningId = '';
+		}
 	}
 
 	function initiateSubmit(id: string, event?: Event) {
@@ -251,7 +528,6 @@
 			submittingId = '';
 		}
 	}
-
 </script>
 
 <div class="space-y-6 max-w-6xl mx-auto">
@@ -264,7 +540,7 @@
 		</div>
 
 		<button
-			on:click={() => fetchTasks()}
+			onclick={() => fetchTasks()}
 			class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-[#57534E] hover:text-[#7A2222] bg-[#FAF6F0] hover:bg-[#F5EBE6] rounded-xl border border-[#E7DFD5] transition-all self-start sm:self-auto font-medium"
 		>
 			<RefreshCw class="w-3.5 h-3.5" />
@@ -283,187 +559,39 @@
 				{/if}
 				<span class="font-medium">{submitMessage}</span>
 			</div>
-			<button on:click={() => (submitMessage = '')} class="p-1 {submitMessageType === 'error' ? 'text-rose-700 hover:text-rose-950 hover:bg-rose-100' : 'text-emerald-700 hover:text-emerald-950 hover:bg-emerald-100'} rounded-lg transition-colors">
+			<button onclick={() => (submitMessage = '')} class="p-1 {submitMessageType === 'error' ? 'text-rose-700 hover:text-rose-950 hover:bg-rose-100' : 'text-emerald-700 hover:text-emerald-950 hover:bg-emerald-100'} rounded-lg transition-colors">
 				<X class="w-4 h-4" />
 			</button>
 		</div>
 	{/if}
 
-
-	<!-- Filter Controls Bar -->
-	<div class="bg-[#FAF6F0] p-4 rounded-2xl border border-[#E7DFD5] space-y-3">
-		<!-- Top Row: Search & Counts Summary -->
-		<div class="flex flex-col sm:flex-row items-center justify-between gap-3">
-			<div class="relative w-full sm:w-80">
-				<Search class="w-3.5 h-3.5 text-[#78716C] absolute left-3 top-1/2 -translate-y-1/2" />
-				<input
-					type="text"
-					placeholder="Cerca attività per titolo o codice..."
-					bind:value={taskSearchQuery}
-					class="w-full pl-8 pr-3 py-1.5 text-xs bg-white rounded-xl border border-[#E7DFD5] focus:outline-none focus:border-[#7A2222]"
-				/>
-			</div>
-
-			<div class="text-xs text-[#78716C] font-mono">
-				Mostrando <strong class="text-[#7A2222] font-bold">{filteredTasks.length}</strong> su {$tasksStore.length} attività
-			</div>
-		</div>
-
-		<!-- Second Row: Type Filters & Status Filters -->
-		<div class="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3 pt-3 border-t border-[#E7DFD5]/60">
-			<!-- Task Type Filters (Scaricamento, Menzioni, Aggiornamenti) -->
-			<div class="flex items-center gap-1.5 overflow-x-auto w-full lg:w-auto pb-1 lg:pb-0">
-				<span class="text-xs font-bold text-[#7A2222] font-display mr-1 shrink-0 flex items-center gap-1">
-					<Filter class="w-3 h-3" /> Tipologia:
-				</span>
-
-				<button
-					on:click={() => (activeTypeFilter = 'all')}
-					class="px-2.5 py-1 rounded-xl text-xs font-semibold transition-all whitespace-nowrap {activeTypeFilter === 'all' ? 'bg-[#7A2222] text-white shadow-xs' : 'bg-white text-[#57534E] hover:bg-[#F5EBE6] border border-[#E7DFD5]'}"
-				>
-					Tutte ({$tasksStore.length})
-				</button>
-
-				<button
-					on:click={() => (activeTypeFilter = 'DOWNLOAD_ARTICLES')}
-					class="px-2.5 py-1 rounded-xl text-xs font-semibold transition-all whitespace-nowrap flex items-center gap-1 {activeTypeFilter === 'DOWNLOAD_ARTICLES' ? 'bg-[#7A2222] text-white shadow-xs' : 'bg-white text-[#57534E] hover:bg-[#F5EBE6] border border-[#E7DFD5]'}"
-				>
-					<BookOpen class="w-3 h-3 text-amber-600" />
-					Scaricamento Articoli ({downloadTypeCount})
-				</button>
-
-				<button
-					on:click={() => (activeTypeFilter = 'GENERATE_MENTIONS')}
-					class="px-2.5 py-1 rounded-xl text-xs font-semibold transition-all whitespace-nowrap flex items-center gap-1 {activeTypeFilter === 'GENERATE_MENTIONS' ? 'bg-indigo-700 text-white shadow-xs' : 'bg-white text-[#57534E] hover:bg-indigo-50 border border-[#E7DFD5]'}"
-				>
-					<Sparkles class="w-3 h-3 text-indigo-600" />
-					Menzioni & Grafo ({mentionsTypeCount})
-				</button>
-
-				<button
-					on:click={() => (activeTypeFilter = 'CHECK_UPDATES')}
-					class="px-2.5 py-1 rounded-xl text-xs font-semibold transition-all whitespace-nowrap flex items-center gap-1 {activeTypeFilter === 'CHECK_UPDATES' ? 'bg-sky-700 text-white shadow-xs' : 'bg-white text-[#57534E] hover:bg-sky-50 border border-[#E7DFD5]'}"
-				>
-					<RefreshCw class="w-3 h-3 text-sky-600" />
-					Verifica Fonti ({updatesTypeCount})
-				</button>
-			</div>
-
-			<!-- Status Filters (In Attesa, Elaborate, Sottomesse) -->
-			<div class="flex items-center gap-1.5 overflow-x-auto w-full lg:w-auto">
-				<span class="text-xs font-semibold text-[#1C1917] mr-1 shrink-0">Stato:</span>
-
-				<button
-					on:click={() => (activeFilter = 'all')}
-					class="px-2.5 py-1 rounded-xl text-xs font-semibold transition-all whitespace-nowrap {activeFilter === 'all' ? 'bg-[#1C1917] text-white shadow-xs' : 'bg-white text-[#57534E] hover:bg-[#F5EBE6] border border-[#E7DFD5]'}"
-				>
-					Tutti
-				</button>
-
-				<button
-					on:click={() => (activeFilter = 'pending')}
-					class="px-2.5 py-1 rounded-xl text-xs font-semibold transition-all whitespace-nowrap {activeFilter === 'pending' ? 'bg-amber-700 text-white shadow-xs' : 'bg-amber-50 text-amber-900 border border-amber-300'}"
-				>
-					In Attesa ({pendingCount})
-				</button>
-
-				<button
-					on:click={() => (activeFilter = 'completed')}
-					class="px-2.5 py-1 rounded-xl text-xs font-semibold transition-all whitespace-nowrap {activeFilter === 'completed' ? 'bg-emerald-700 text-white shadow-xs' : 'bg-emerald-50 text-emerald-900 border border-emerald-300'}"
-				>
-					Elaborate ({completedCount})
-				</button>
-
-				<button
-					on:click={() => (activeFilter = 'submitted')}
-					class="px-2.5 py-1 rounded-xl text-xs font-semibold transition-all whitespace-nowrap {activeFilter === 'submitted' ? 'bg-blue-700 text-white shadow-xs' : 'bg-blue-50 text-blue-900 border border-blue-300'}"
-				>
-					Sottomesse ({submittedCount})
-				</button>
-			</div>
-		</div>
-	</div>
-
+	<TaskFilterBar
+		bind:activeFilter
+		bind:activeTypeFilter
+		bind:taskSearchQuery
+		totalCount={$tasksStore.length}
+		filteredCount={filteredTasks.length}
+		{pendingCount}
+		{completedCount}
+		{submittedCount}
+		{downloadTypeCount}
+		{mentionsTypeCount}
+		{updatesTypeCount}
+	/>
 
 	<!-- Tasks Grid -->
 	<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
 		{#each filteredTasks as task}
-			<div
-				on:click={() => openTaskDetail(task.id)}
-				on:keydown={(e) => (e.key === 'Enter' || e.key === ' ') && openTaskDetail(task.id)}
-				role="button"
-				tabindex="0"
-				class="bg-white rounded-2xl p-5 border border-[#E7DFD5] shadow-xs flex flex-col justify-between hover:border-[#7A2222] cursor-pointer transition-all hover:shadow-md group text-left"
-			>
-				<div>
-					<div class="flex items-start justify-between gap-2 mb-2">
-						<h3 class="font-bold text-sm text-[#7A2222] font-display leading-snug group-hover:underline">{task.title}</h3>
-						<Badge variant="terracotta">{formatTaskTypeLabel(task.task_type)}</Badge>
-
-					</div>
-
-					<p class="text-xs text-[#57534E] mb-4 font-serif italic leading-relaxed">{task.description}</p>
-				</div>
-
-				<div class="flex items-center justify-between pt-3 border-t border-[#E7DFD5]/70">
-					<div>
-						{#if task.status === 'APPROVED'}
-							<Badge variant="green">APPROVATA DAL SERVER</Badge>
-						{:else if task.status === 'REJECTED'}
-							<Badge variant="red">RESPINTA DAL SERVER</Badge>
-						{:else if task.status === 'SUBMITTED'}
-							<Badge variant="terracotta">SOTTOMESSO (IN REVISIONE)</Badge>
-						{:else if task.status === 'COMPLETED'}
-							<Badge variant="green">COMPLETATO (100%)</Badge>
-						{:else if task.status === 'IN_PROGRESS'}
-							<Badge variant="amber">IN ESECUZIONE ({task.progress}%)</Badge>
-						{:else}
-							<Badge variant="amber">IN ATTESA (0%)</Badge>
-						{/if}
-					</div>
-
-					<div class="flex items-center gap-1.5">
-						<Button variant="outline" size="sm" on:click={(e) => { e.stopPropagation(); openTaskDetail(task.id); }}>
-							<Eye class="w-3 h-3" />
-							Dettaglio
-						</Button>
-
-						{#if task.status === 'COMPLETED'}
-							<Button
-								variant="primary"
-								size="sm"
-								on:click={(e) => initiateSubmit(task.id, e)}
-								disabled={submittingId === task.id}
-							>
-								<Send class="w-3 h-3" />
-								{submittingId === task.id ? 'Invio...' : 'Sottometti'}
-							</Button>
-						{:else if task.status === 'REJECTED'}
-							<Button
-								variant="primary"
-								size="sm"
-								on:click={(e) => initiateSubmit(task.id, e)}
-								disabled={submittingId === task.id}
-							>
-								<RefreshCw class="w-3 h-3" />
-								{submittingId === task.id ? 'Invio...' : 'Risottometti'}
-							</Button>
-
-						{:else if task.status !== 'SUBMITTED' && task.status !== 'APPROVED'}
-							<Button
-								variant="primary"
-								size="sm"
-								on:click={(e) => executeTask(task.id, e)}
-								disabled={runningId === task.id || task.status === 'IN_PROGRESS'}
-							>
-								<Play class="w-3 h-3" />
-								{task.status === 'IN_PROGRESS' ? 'In corso...' : 'Esegui'}
-							</Button>
-						{/if}
-					</div>
-
-				</div>
-			</div>
+			<TaskCard
+				{task}
+				{loadingDetailTaskId}
+				{runningId}
+				{submittingId}
+				onopendetail={openTaskDetail}
+				onexecute={executeTask}
+				oninitsubmit={initiateSubmit}
+				onreset={handleResetTask}
+			/>
 		{/each}
 	</div>
 
@@ -477,7 +605,7 @@
 				Non ci sono attività locali che soddisfano i criteri di ricerca o lo stato selezionato.
 			</p>
 			<button
-				on:click={() => { activeFilter = 'all'; activeTypeFilter = 'all'; taskSearchQuery = ''; }}
+				onclick={() => { activeFilter = 'all'; activeTypeFilter = 'all'; taskSearchQuery = ''; }}
 				class="inline-flex items-center gap-1.5 px-4 py-2 text-xs text-white font-semibold bg-[#7A2222] hover:bg-[#631B1B] rounded-xl shadow-xs transition-all"
 			>
 				<RefreshCw class="w-3.5 h-3.5" />
@@ -487,337 +615,104 @@
 	{/if}
 </div>
 
+<TaskDetailModal
+	show={showModal}
+	task={selectedTaskDetail}
+	bind:activeTab={activeModalTab}
+	{modalTaskHistory}
+	{isLoadingDetail}
+	{submitMessage}
+	{runningId}
+	{submittingId}
+	bind:logsContainer
+	{userScrolledUp}
+	{modalArticles}
+	{paginatedArticles}
+	{filteredModalArticles}
+	{totalPages}
+	bind:articlesPage
+	bind:articleSearchQuery
+	{repealingArticle}
+	{linkedLawsList}
+	{linkedLawsAudit}
+	{articleVersionsList}
+	{normativeChangesList}
+	{updatedIncomingLinksList}
+	{downloadingLawsMap}
+	{verifyingLlmMap}
+	ollamaActive={$ollamaStatusStore?.active || false}
+	tasksStore={$tasksStore}
+	onclose={closeModal}
+	ongoback={goBackModalHistory}
+	onexecute={executeTask}
+	onrequestexecute={requestTaskExecution}
+	oninitsubmit={initiateSubmit}
+	onopendetail={openTaskDetail}
+	onexecutelaw={executeLinkedLawInline}
+	{handleArticleBadgeHover}
+	{handleArticleBadgeLeave}
+	{handleLogsScroll}
+	ondoublecheckllm={doubleCheckAbrogationLlm}
+	{formatNormativeText}
+/>
 
-<!-- Task Detail Modal -->
-{#if showModal && selectedTaskDetail}
-	<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-in fade-in">
-		<div class="bg-white rounded-2xl max-w-4xl w-full max-h-[92vh] flex flex-col border border-[#E7DFD5] shadow-2xl overflow-hidden">
-			
-			<!-- Modal Header -->
-			<div class="p-5 border-b border-[#E7DFD5] bg-[#FAF6F0] flex items-start justify-between gap-4">
-				<div>
-					<div class="flex items-center gap-2 mb-1">
-						<h2 class="text-lg font-bold font-display text-[#7A2222]">{selectedTaskDetail.title}</h2>
-						<Badge variant="terracotta">{selectedTaskDetail.task_type}</Badge>
-					</div>
-					<p class="text-xs text-[#57534E] font-serif italic">{selectedTaskDetail.description}</p>
-				</div>
-
-				<button
-					on:click={closeModal}
-					class="p-1.5 rounded-xl text-[#78716C] hover:text-[#1C1917] hover:bg-[#E7DFD5]/50 transition-all"
-				>
-					<X class="w-5 h-5" />
-				</button>
-			</div>
-
-			<!-- Modal Body (Scrollable) -->
-			<div class="p-6 space-y-6 overflow-y-auto flex-1">
-
-				<!-- Submit Feedback Message Alert -->
-				{#if submitMessage}
-					<div class="p-3.5 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs flex items-start gap-2 animate-in fade-in">
-						<CheckCircle2 class="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-						<div>
-							<strong class="font-bold block mb-0.5">Stato Sottomissione Server:</strong>
-							<span>{submitMessage}</span>
-						</div>
-					</div>
-				{/if}
-
-				<!-- Status & Progress Bar -->
-				<div class="bg-[#FAF6F0] p-4 rounded-xl border border-[#E7DFD5]">
-					<div class="flex items-center justify-between mb-2">
-						<span class="text-xs font-semibold text-[#1C1917] flex items-center gap-1.5">
-							<Clock class="w-3.5 h-3.5 text-[#7A2222]" /> Stato Avanzamento:
-						</span>
-						{#if selectedTaskDetail.status === 'SUBMITTED'}
-							<Badge variant="green">SOTTOMESSO AL SERVER CIVITAS</Badge>
-						{:else if selectedTaskDetail.status === 'COMPLETED'}
-							<Badge variant="green">COMPLETATO LOCALE (100%)</Badge>
-						{:else if selectedTaskDetail.status === 'IN_PROGRESS'}
-							<Badge variant="amber">IN ESECUZIONE ({selectedTaskDetail.progress}%)</Badge>
-						{:else}
-							<Badge variant="amber">IN ATTESA (0%)</Badge>
-						{/if}
-					</div>
-
-					<!-- Progress Bar Graphic -->
-					<div class="w-full bg-[#E7DFD5] h-2.5 rounded-full overflow-hidden">
-						<div
-							class="bg-[#7A2222] h-full transition-all duration-300 rounded-full"
-							style="width: {selectedTaskDetail.progress}%;"
-						></div>
-					</div>
-				</div>
-
-				<!-- Real-time Terminal Execution Logs -->
-				<div>
-					<h4 class="text-xs font-bold text-[#7A2222] font-display mb-2 flex items-center gap-1.5">
-						<Terminal class="w-3.5 h-3.5" /> Log di Esecuzione Task
-					</h4>
-					<div class="bg-[#1C1917] text-emerald-400 p-3.5 rounded-xl font-mono text-[11px] leading-relaxed max-h-36 overflow-y-auto border border-stone-800">
-						{#if selectedTaskDetail.logs}
-							<pre class="whitespace-pre-wrap">{selectedTaskDetail.logs}</pre>
-						{:else}
-							<span class="text-stone-500 italic">Nessun log registrato. Clicca "Esegui Task" per avviare l'elaborazione.</span>
-						{/if}
-					</div>
-				</div>
-
-				<!-- Downloaded Articles / Extracted Data -->
-				<div>
-					<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
-						<h4 class="text-xs font-bold text-[#7A2222] font-display flex items-center gap-1.5">
-							<BookOpen class="w-3.5 h-3.5" /> Contenuto Scaricato & Articoli Strutturati
-						</h4>
-						{#if selectedTaskDetail.result && selectedTaskDetail.result.articles_count}
-							<span class="text-xs font-mono font-bold text-[#7A2222] bg-[#FAF6F0] px-2.5 py-1 rounded-xl border border-[#E7DFD5]">
-								{selectedTaskDetail.result.articles_count} articoli estratti complessivi
-							</span>
-						{/if}
-					</div>
-
-					{#if modalArticles.length > 0}
-						<!-- Search Filter & Pagination Controls -->
-						<div class="flex flex-col sm:flex-row items-center justify-between gap-3 mb-4 bg-[#FAF6F0] p-3 rounded-xl border border-[#E7DFD5]">
-							<div class="relative w-full sm:w-72">
-								<Search class="w-3.5 h-3.5 text-[#78716C] absolute left-3 top-1/2 -translate-y-1/2" />
-								<input
-									type="text"
-									placeholder="Filtra articolo (es. Art. 143, famiglia)..."
-									bind:value={articleSearchQuery}
-									on:input={() => (articlesPage = 1)}
-									class="w-full pl-8 pr-3 py-1.5 text-xs bg-white rounded-lg border border-[#E7DFD5] focus:outline-none focus:border-[#7A2222]"
-								/>
-							</div>
-
-							<div class="flex items-center gap-2 text-xs text-[#57534E]">
-								<span>Pagina {articlesPage} di {totalPages}</span>
-								<div class="flex items-center gap-1">
-									<button
-										on:click={() => (articlesPage = Math.max(1, articlesPage - 1))}
-										disabled={articlesPage === 1}
-										class="p-1 rounded-lg border border-[#E7DFD5] hover:bg-white disabled:opacity-40"
-									>
-										<ChevronLeft class="w-3.5 h-3.5" />
-									</button>
-									<button
-										on:click={() => (articlesPage = Math.min(totalPages, articlesPage + 1))}
-										disabled={articlesPage === totalPages}
-										class="p-1 rounded-lg border border-[#E7DFD5] hover:bg-white disabled:opacity-40"
-									>
-										<ChevronRight class="w-3.5 h-3.5" />
-									</button>
-								</div>
-							</div>
-						</div>
-
-						<div class="space-y-3">
-						{#each paginatedArticles as art}
-							{@const artVersions = (selectedTaskDetail?.result?.article_versions || []).filter((v: any) => v.article_id === art.id)}
-							<div class="p-4 rounded-xl {art.status === 'REPEALED' ? 'bg-rose-50/60 border-rose-300/60' : 'bg-[#FAF6F0] border-[#E7DFD5]'} border hover:border-[#7A2222]/40 transition-all">
-								<div class="flex items-center justify-between mb-1.5">
-									<div class="flex items-center gap-2">
-										<span class="font-mono text-xs font-bold text-[#7A2222]">{art.article}</span>
-										{#if art.status === 'REPEALED'}
-											<span class="px-1.5 py-0.5 text-[10px] font-bold bg-rose-200 text-rose-900 rounded-md uppercase tracking-wide">Abrogato</span>
-										{:else}
-											<span class="px-1.5 py-0.5 text-[10px] font-bold bg-emerald-200 text-emerald-900 rounded-md uppercase tracking-wide">Vigente</span>
-										{/if}
-										{#if artVersions.length > 0}
-											<span class="px-1.5 py-0.5 text-[10px] font-semibold bg-indigo-100 text-indigo-800 rounded-md">{artVersions.length} {artVersions.length === 1 ? 'versione' : 'versioni'}</span>
-										{/if}
-									</div>
-									<span class="text-[11px] font-serif font-semibold text-[#1C1917]">{art.rubrica}</span>
-								</div>
-								<p class="text-xs text-[#57534E] leading-relaxed font-serif {art.status === 'REPEALED' ? 'line-through opacity-60' : ''}">{art.text}</p>
-
-								{#if artVersions.length > 1}
-									<details class="mt-3">
-										<summary class="text-[11px] text-indigo-700 font-semibold cursor-pointer hover:underline">📜 Mostra {artVersions.length} versioni storiche</summary>
-										<div class="mt-2 space-y-3 pl-3 border-l-2 border-indigo-200">
-											{#each artVersions as ver, vIdx}
-												<div class="bg-white/60 rounded-lg p-3 border border-[#E7DFD5]/60">
-													<div class="flex items-center justify-between mb-1.5">
-														<span class="font-semibold text-[11px] {ver.status === 'REPEALED' ? 'text-rose-700' : 'text-emerald-700'}">
-															{ver.version_label}
-														</span>
-														<span class="text-[10px] text-[#78716C]">
-															{ver.valid_from}{ver.valid_to ? ` → ${ver.valid_to}` : ' → oggi'}
-														</span>
-													</div>
-													<!-- Full version text -->
-													<p class="text-[11px] text-[#57534E] leading-relaxed font-serif {ver.status === 'REPEALED' ? 'italic opacity-70' : ''}">{ver.text}</p>
-
-													<!-- Diff with previous version -->
-													{#if vIdx > 0}
-														{@const prevVer = artVersions[vIdx - 1]}
-														{@const prevText = (prevVer.text || '').trim()}
-														{@const currText = (ver.text || '').trim()}
-														{#if prevText !== currText}
-															<details class="mt-2">
-																<summary class="text-[10px] text-amber-700 font-semibold cursor-pointer hover:underline">
-																	🔄 Differenze rispetto a {prevVer.version_label}
-																</summary>
-																<div class="mt-1.5 bg-[#1C1917] rounded-lg p-2.5 font-mono text-[10px] leading-relaxed overflow-x-auto max-h-40 overflow-y-auto">
-																	{#if ver.status === 'REPEALED' && (currText.includes('ABROGATO') || currText.includes('ABROGATA'))}
-																		<div class="text-rose-400">- {prevText.substring(0, 200)}{prevText.length > 200 ? '...' : ''}</div>
-																		<div class="text-emerald-400 mt-1">+ {currText}</div>
-																	{:else}
-																		{#each currText.split('. ') as sentence, sIdx}
-																			{@const prevSentences = prevText.split('. ')}
-																			{#if sIdx < prevSentences.length && sentence.trim() !== prevSentences[sIdx]?.trim()}
-																				<div class="text-rose-400">- {prevSentences[sIdx]?.trim()}.</div>
-																				<div class="text-emerald-400">+ {sentence.trim()}.</div>
-																			{:else if sIdx >= prevSentences.length}
-																				<div class="text-emerald-400">+ {sentence.trim()}.</div>
-																			{:else}
-																				<div class="text-stone-500">  {sentence.trim()}.</div>
-																			{/if}
-																		{/each}
-																	{/if}
-																</div>
-															</details>
-														{/if}
-													{/if}
-												</div>
-											{/each}
-										</div>
-									</details>
-								{/if}
-							</div>
-						{/each}
-					</div>
-
-					{:else if selectedTaskDetail.status === 'IN_PROGRESS'}
-						<div class="p-6 text-center bg-[#FAF6F0] rounded-xl border border-[#E7DFD5] text-xs text-[#7A2222] font-semibold animate-pulse">
-							⏳ Download ed estrazione articoli da Normattiva in corso... Gli articoli e le versioni storiche appariranno qui man mano che vengono scaricati.
-						</div>
-					{:else if selectedTaskDetail.status === 'COMPLETED' || selectedTaskDetail.status === 'SUBMITTED'}
-						<div class="bg-[#FAF6F0] p-4 rounded-xl border border-[#E7DFD5] text-xs text-[#57534E]">
-							<strong class="text-[#7A2222] block mb-1">Risultato Elaborazione:</strong>
-							<pre class="font-mono text-[11px] whitespace-pre-wrap">{JSON.stringify(selectedTaskDetail.result || 'Task completato con successo.', null, 2)}</pre>
-						</div>
-					{:else}
-						<div class="p-6 text-center bg-[#FAF6F0] rounded-xl border border-[#E7DFD5] text-xs text-[#78716C] italic">
-							Nessun contenuto scaricato ancora. Avvia il task per estrarre e strutturare gli articoli.
-						</div>
-					{/if}
-
-				</div>
-
-			</div>
-
-			<!-- Modal Footer -->
-			<div class="p-4 border-t border-[#E7DFD5] bg-[#FAF6F0] flex items-center justify-between gap-3">
-				<Button variant="outline" size="sm" on:click={closeModal}>Chiudi</Button>
-
-				<div class="flex items-center gap-2">
-					<Button
-						variant="outline"
-						size="sm"
-						on:click={() => selectedTaskDetail && executeTask(selectedTaskDetail.id)}
-						disabled={!selectedTaskDetail || selectedTaskDetail.status === 'IN_PROGRESS'}
-					>
-						<Play class="w-3.5 h-3.5" />
-						{selectedTaskDetail?.status === 'COMPLETED' || selectedTaskDetail?.status === 'SUBMITTED' ? 'Riesegui Task' : selectedTaskDetail?.status === 'IN_PROGRESS' ? 'In corso...' : 'Esegui Ora'}
-					</Button>
-
-					{#if selectedTaskDetail?.status === 'COMPLETED'}
-						<Button
-							variant="primary"
-							size="sm"
-							on:click={() => selectedTaskDetail && initiateSubmit(selectedTaskDetail.id)}
-							disabled={!selectedTaskDetail || submittingId === selectedTaskDetail.id}
-						>
-							<Send class="w-3.5 h-3.5" />
-							{submittingId === selectedTaskDetail.id ? 'Invio...' : 'Sottometti al Server Civitas'}
-						</Button>
-					{:else if selectedTaskDetail?.status === 'SUBMITTED'}
-						<div class="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-100 text-emerald-800 rounded-xl text-xs font-bold border border-emerald-300">
-							<CheckCircle2 class="w-3.5 h-3.5 text-emerald-600" />
-							Sottomesso al Server
-						</div>
-					{/if}
-				</div>
-			</div>
-
-		</div>
-	</div>
-{/if}
-
-<!-- Submit Auth Token Modal -->
 {#if submitTokenModalTaskId}
-	<div class="fixed inset-0 z-50 bg-[#1C1917]/50 backdrop-blur-xs flex items-center justify-center p-4">
-		<div class="bg-white max-w-md w-full rounded-2xl p-6 border border-[#E7DFD5] shadow-2xl space-y-4">
-			<div class="flex items-start justify-between">
-				<div class="flex items-center gap-2">
-					<div class="p-2 rounded-xl bg-[#FAF6F0] text-[#7A2222] border border-[#E7DFD5]">
-						<KeyRound class="w-5 h-5" />
-					</div>
-					<div>
-						<h3 class="text-base font-bold font-display text-[#7A2222]">Autenticazione Sottomissione</h3>
-						<p class="text-[11px] text-[#78716C]">Sottomissione proposta al server Civitas</p>
-					</div>
-				</div>
+	<SubmitTokenModal
+		taskId={submitTokenModalTaskId}
+		bind:tokenInput={submitTokenInput}
+		bind:showToken={showModalToken}
+		error={submitModalError}
+		{submittingId}
+		onconfirm={confirmSubmitWithToken}
+		oncancel={() => (submitTokenModalTaskId = '')}
+	/>
+{/if}
 
-				<button on:click={() => (submitTokenModalTaskId = '')} class="p-1.5 rounded-xl hover:bg-[#FAF6F0]">
-					<X class="w-5 h-5 text-[#78716C]" />
-				</button>
-			</div>
+{#if abrogationModal}
+	<AbrogationCheckModal
+		taskId={abrogationModal.taskId}
+		lawId={abrogationModal.lawId}
+		targetArticle={abrogationModal.targetArticle}
+		articleText={abrogationModal.articleText}
+		taskTitle={abrogationModal.taskTitle}
+		onclose={() => (abrogationModal = null)}
+		onverified={() => {
+			if (selectedTaskDetail) openTaskDetail(selectedTaskDetail.id);
+		}}
+	/>
+{/if}
 
-			<p class="text-xs text-[#57534E] leading-relaxed">
-				Per inviare ed accreditare ufficialmente la tua proposta normativa sul server Civitas è necessario inserire il tuo <strong>Token Utente</strong>.
+{#if isHoveringBadge && hoverPreviewData}
+	<div
+		style="top: {hoverPreviewPos.y}px; left: {Math.min(hoverPreviewPos.x, window.innerWidth - 340)}px;"
+		class="fixed z-[100] w-80 p-4 bg-[#1C1917] text-[#FAF6F0] border border-[#7A2222]/80 rounded-2xl shadow-2xl space-y-2 pointer-events-none transition-opacity duration-150 backdrop-blur-md"
+	>
+		<div class="flex items-center justify-between border-b border-[#78716C]/40 pb-1.5">
+			<span class="text-[10px] font-bold font-mono text-emerald-400 uppercase tracking-wider">
+				⚡ Anteprima {hoverPreviewData.article_name}
+			</span>
+			<span class="text-[10px] text-[#A8A29E] font-serif truncate max-w-[140px]">
+				{hoverPreviewData.law_title}
+			</span>
+		</div>
+		<div class="space-y-1">
+			<span class="text-[11px] font-bold text-amber-200 block font-sans">
+				{hoverPreviewData.rubrica}
+			</span>
+			<p class="text-xs font-serif leading-relaxed text-[#FAF6F0]/90 whitespace-pre-wrap italic">
+				{hoverPreviewData.text}
 			</p>
-
-			<div>
-				<label for="submit-auth-token" class="text-xs text-[#1C1917] font-semibold block mb-1">Inserisci Token Utente Civitas:</label>
-				<div class="relative">
-					<input
-						id="submit-auth-token"
-						type={showModalToken ? 'text' : 'password'}
-						bind:value={submitTokenInput}
-						placeholder="es. li_live_... oppure dev-token-123"
-						class="w-full bg-[#FAF6F0] border border-[#E7DFD5] rounded-xl pl-3 pr-10 py-2.5 text-xs text-[#1C1917] focus:outline-none focus:border-[#7A2222] font-mono"
-					/>
-					<button
-						type="button"
-						on:click={() => (showModalToken = !showModalToken)}
-						class="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#78716C] hover:text-[#1C1917] p-1 rounded-lg hover:bg-[#E7DFD5]/50 transition-colors"
-						title={showModalToken ? 'Nascondi token' : 'Mostra token'}
-					>
-						{#if showModalToken}
-							<EyeOff class="w-4 h-4" />
-						{:else}
-							<Eye class="w-4 h-4" />
-						{/if}
-					</button>
-				</div>
-				<span class="text-[11px] text-[#78716C] mt-1 block">
-					Puoi anche memorizzare permanentemente il token nella pagina <a href="/settings" class="underline text-[#7A2222]">Impostazioni Client</a>.
-				</span>
-			</div>
-
-
-			{#if submitModalError}
-				<div class="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-mono">
-					{submitModalError}
-				</div>
-			{/if}
-
-			<div class="flex items-center justify-end gap-3 pt-2">
-				<Button variant="outline" size="sm" on:click={() => (submitTokenModalTaskId = '')}>Annulla</Button>
-				<Button
-					variant="primary"
-					size="sm"
-					on:click={confirmSubmitWithToken}
-					disabled={submittingId === submitTokenModalTaskId}
-				>
-					<Send class="w-3.5 h-3.5" />
-					{submittingId === submitTokenModalTaskId ? 'Autenticazione & Invio...' : 'Autentica e Sottometti'}
-				</Button>
-			</div>
 		</div>
 	</div>
 {/if}
+
+<ConfirmModal
+	open={showConfirmResetModal}
+	title="Conferma Riesecuzione Task"
+	message={`Sei sicuro di voler rieseguire l'attività "${confirmTaskTitle}"?`}
+	warningNote="Questa operazione cancellerà tutti gli articoli acquisiti ed i log memorizzati in locale per quest'attività e riavvierà il download ex-novo da Normattiva."
+	confirmText="Sì, Azzera e Riesegui"
+	cancelText="Annulla"
+	onconfirm={handleConfirmResetExecution}
+	oncancel={() => { showConfirmResetModal = false; }}
+/>

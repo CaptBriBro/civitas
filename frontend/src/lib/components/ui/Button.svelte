@@ -1,8 +1,14 @@
 <script lang="ts">
-	export let variant: 'primary' | 'secondary' | 'outline' | 'danger' = 'primary';
-	export let size: 'sm' | 'md' | 'lg' = 'md';
-	export let disabled: boolean = false;
-	export let type: 'button' | 'submit' | 'reset' = 'button';
+	interface Props {
+		variant?: 'primary' | 'secondary' | 'outline' | 'danger';
+		size?: 'sm' | 'md' | 'lg';
+		disabled?: boolean;
+		type?: 'button' | 'submit' | 'reset';
+		onclick?: (e: MouseEvent) => void;
+		[key: string]: any;
+	}
+
+	let { variant = 'primary', size = 'md', disabled = false, type = 'button', onclick, children, ...restProps }: Props = $props();
 
 	const baseClasses = 'inline-flex items-center justify-center font-semibold rounded-xl transition-all duration-200 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed';
 	
@@ -23,8 +29,9 @@
 <button
 	{type}
 	{disabled}
+	{onclick}
 	class="{baseClasses} {sizes[size]} {variants[variant]}"
-	on:click
+	{...restProps}
 >
-	<slot />
+	{@render children?.()}
 </button>

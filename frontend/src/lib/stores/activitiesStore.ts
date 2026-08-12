@@ -57,14 +57,25 @@ export async function fetchTaskDetail(taskId: string): Promise<LocalTaskItem | n
 	return null;
 }
 
-export async function runTask(taskId: string) {
+export async function runTask(taskId: string, resume: boolean = true) {
 	try {
-		const res = await fetch(`${API_BASE}/tasks/${taskId}/run`, { method: 'POST' });
+		const res = await fetch(`${API_BASE}/tasks/${taskId}/run?resume=${resume}`, { method: 'POST' });
 		if (res.ok) {
 			await fetchTasks();
 		}
 	} catch (e) {
 		console.error('Failed to run task:', e);
+	}
+}
+
+export async function resetTask(taskId: string) {
+	try {
+		const res = await fetch(`${API_BASE}/tasks/${taskId}/reset`, { method: 'POST' });
+		if (res.ok) {
+			await fetchTasks();
+		}
+	} catch (e) {
+		console.error('Failed to reset task:', e);
 	}
 }
 

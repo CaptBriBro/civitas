@@ -40,8 +40,20 @@ def parse_html(
     html: str, version_label: str = "orig.", version_order: int = 0
 ) -> ParsedVersion:
     soup = BeautifulSoup(html, "html.parser")
-    body = soup.select_one("div.bodyTesto") or soup.select_one("span.attachment-just-text") or soup
+    body = (
+        soup.find(id="testoNormalizzato") or
+        soup.select_one("div.bodyTesto") or 
+        soup.select_one("span.art-testo") or 
+        soup.select_one("div.testo-articolo") or 
+        soup.select_one("div.articolo") or 
+        soup.select_one("span.attachment-just-text") or 
+        soup.select_one("div.art_testo") or
+        soup.select_one("div.texthtml") or
+        soup
+    )
     testo = _clean(body.get_text("\n", strip=True)) if body else ""
+    lines = [ln for ln in testo.split("\n") if not any(nav in ln.lower() for nav in ["articolo successivo", "articolo precedente"])]
+    testo = "\n".join(lines).strip()
 
     vig_start = vig_end = None
     vig_el = soup.select_one("div.vigore")

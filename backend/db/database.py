@@ -1,11 +1,33 @@
 from sqlmodel import SQLModel, Session, create_engine, select
-from config import settings
-from db.models import LocalSettings, CachedPrompt, LocalTask
+try:
+    from config import settings
+    from db.models import LocalSettings, CachedPrompt, LocalTask
+except ModuleNotFoundError:
+    from civitas_cli.backend.config import settings
+    from civitas_cli.backend.db.models import LocalSettings, CachedPrompt, LocalTask
 
-sqlite_file_name = "civitas_client.db"
+import os
+DB_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sqlite_file_name = os.path.join(DB_DIR, "civitas_client.db")
 sqlite_url = f"sqlite:///{sqlite_file_name}"
 
-engine = create_engine(sqlite_url, connect_args={"check_same_thread": False})
+from sqlalchemy.event import listens_for
+
+engine = create_engine(
+    sqlite_url,
+    connect_args={
+        "check_same_thread": False,
+        "timeout": 30.0
+    }
+)
+
+@listens_for(engine, "connect")
+def set_sqlite_pragma(dbapi_connection, connection_record):
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA journal_mode=WAL;")
+    cursor.execute("PRAGMA busy_timeout=30000;")
+    cursor.close()
+
 
 def init_db():
     SQLModel.metadata.create_all(engine)
@@ -55,47 +77,38 @@ def init_db():
             ))
 
 
-        # Seed initial real legal tasks if empty
-        tasks = session.exec(select(LocalTask)).all()
-        if not tasks:
-            initial_tasks = [
-                # Costituzione & Fonti Primarie
-                ("task-costituzione", "Costituzione della Repubblica Italiana", "Scaricamento, estrazione e strutturazione degli Artt. 1-139 e Principi Fondamentali.", "DOWNLOAD_ARTICLES"),
-                # Codice Civile (Libri I - VI)
-                ("task-cc-lib1", "Codice Civile – Libro I (Delle Persone e della Famiglia)", "Scaricamento e parsing strutturato degli Artt. 1 - 455 c.c.", "DOWNLOAD_ARTICLES"),
-                ("task-cc-lib2", "Codice Civile – Libro II (Delle Successioni)", "Scaricamento e parsing strutturato degli Artt. 456 - 809 c.c.", "DOWNLOAD_ARTICLES"),
-                ("task-cc-lib3", "Codice Civile – Libro III (Della Proprietà)", "Scaricamento e parsing strutturato degli Artt. 810 - 1172 c.c.", "DOWNLOAD_ARTICLES"),
-                ("task-cc-lib4", "Codice Civile – Libro IV (Delle Obbligazioni)", "Scaricamento e parsing strutturato degli Artt. 1173 - 2059 c.c.", "DOWNLOAD_ARTICLES"),
-                ("task-cc-lib5", "Codice Civile – Libro V (Del Lavoro e delle Società)", "Scaricamento e parsing strutturato degli Artt. 2060 - 2642 c.c.", "DOWNLOAD_ARTICLES"),
-                ("task-cc-lib6", "Codice Civile – Libro VI (Della Tutela dei Diritti)", "Scaricamento e parsing strutturato degli Artt. 2643 - 2969 c.c.", "DOWNLOAD_ARTICLES"),
-                # Codice Penale (Libri I - III)
-                ("task-cp-lib1", "Codice Penale – Libro I (Dei Reati in Generale)", "Scaricamento e parsing strutturato degli Artt. 1 - 240 c.p.", "DOWNLOAD_ARTICLES"),
-                ("task-cp-lib2", "Codice Penale – Libro II (Dei Delitti in Particolare)", "Scaricamento e parsing strutturato degli Artt. 241 - 649 c.p.", "DOWNLOAD_ARTICLES"),
-                ("task-cp-lib3", "Codice Penale – Libro III (Delle Contravvenzioni)", "Scaricamento e parsing strutturato degli Artt. 650 - 734 c.p.", "DOWNLOAD_ARTICLES"),
-                # Codici di Procedura
-                ("task-cpc", "Codice di Procedura Civile (CPC)", "Scaricamento e canonizzazione Artt. 1 - 840 c.p.c.", "DOWNLOAD_ARTICLES"),
-                ("task-cpp", "Codice di Procedura Penale (CPP)", "Scaricamento e canonizzazione Artt. 1 - 746 c.p.p.", "DOWNLOAD_ARTICLES"),
-                # Codici di Settore Speciali
-                ("task-cod-consumo", "Codice del Consumo (D.Lgs. 206/2005)", "Scaricamento e parsing delle clausole vessatorie e diritti consumatore (Artt. 1 - 146).", "DOWNLOAD_ARTICLES"),
-                ("task-cod-strada", "Codice della Strada (D.Lgs. 285/1992)", "Scaricamento e canonizzazione norme sulla circolazione e sanzioni (Artt. 1 - 240).", "DOWNLOAD_ARTICLES"),
-                ("task-cod-appalti", "Codice degli Appalti (D.Lgs. 36/2023)", "Scaricamento del nuovo Codice dei Contratti Pubblici (Artt. 1 - 229).", "DOWNLOAD_ARTICLES"),
-                ("task-cod-ambiente", "Codice dell'Ambiente (D.Lgs. 152/2006)", "Scaricamento e parsing Testo Unico Ambientale (Artt. 1 - 318).", "DOWNLOAD_ARTICLES"),
-                # Verifiche & Grafi
-                ("task-updates", "Verifica Aggiornamenti Gazzetta Ufficiale e Normattiva", "Monitoraggio automatico fonti ufficiali per rilevare novelle legislative.", "CHECK_UPDATES"),
-                ("task-mentions", "Generazione Graph Menzioni e Dipendenze Tra Fattispecie", "Mappatura dei raccordi normativi e riferimenti incrociati tra i codici.", "GENERATE_MENTIONS")
-            ]
-            for tid, title, desc, ttype in initial_tasks:
-                session.add(LocalTask(
-                    id=tid,
-                    title=title,
-                    description=desc,
-                    task_type=ttype,
-                    status="PENDING",
-                    progress=0
-                ))
+        # Synchronize default tasks on startup
+        try:
+            from services.task_runner import TASK_ARTICLE_RANGES
+            existing_task_ids = {t.id for t in session.exec(select(LocalTask)).all()}
+            for tid, (start_art, end_art, title, act_id) in TASK_ARTICLE_RANGES.items():
+                if tid not in existing_task_ids:
+                    desc = f"Scaricamento e parsing strutturato degli Artt. {start_art} - {end_art}."
+                    session.add(LocalTask(
+                        id=tid,
+                        title=title,
+                        description=desc,
+                        task_type="DOWNLOAD_ARTICLES",
+                        status="PENDING",
+                        progress=0,
+                        logs="Attività pronta per l'acquisizione diretta da Normattiva.\n"
+                    ))
+        except Exception as err:
+            print(f"Error syncing default tasks: {err}")
 
+        # Clean any stale tasks left IN_PROGRESS from previous session crashes
+        try:
+            stale_tasks = session.exec(select(LocalTask).where(LocalTask.status == "IN_PROGRESS")).all()
+            for st in stale_tasks:
+                if not st.result_data:
+                    st.status = "PENDING"
+                    st.progress = 0
+                    st.logs = "⚠️ Sessione precedente interrotta. Fai clic su 'Esegui' per riavviare l'acquisizione.\n"
+                    session.add(st)
+            session.commit()
+        except Exception as e:
+            print(f"Stale tasks cleanup error: {e}")
 
-        session.commit()
 
 def get_session():
     with Session(engine) as session:

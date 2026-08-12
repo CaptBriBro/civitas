@@ -18,7 +18,7 @@
 			</h3>
 			<p class="text-xs text-[#78716C]">Analisi risorse per consigliarti i modelli LLM adeguati.</p>
 		</div>
-		<Button variant="outline" size="sm" on:click={fetchHwBenchmark}>Rianalizza</Button>
+		<Button variant="outline" size="sm" onclick={fetchHwBenchmark}>Rianalizza</Button>
 	</div>
 
 	{#if $hwBenchmarkStore}

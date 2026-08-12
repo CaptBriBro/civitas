@@ -3,7 +3,7 @@
 	import Badge from '$lib/components/ui/Badge.svelte';
 	import Button from '$lib/components/ui/Button.svelte';
 
-	let loading = false;
+	let loading = $state(false);
 
 	async function refresh() {
 		loading = true;
@@ -28,7 +28,7 @@
 	</div>
 
 	<div class="flex items-center gap-2">
-		<Button variant="outline" size="sm" on:click={refresh} disabled={loading}>
+		<Button variant="outline" size="sm" onclick={refresh} disabled={loading}>
 			{#if loading}
 				<span>Aggiornamento...</span>
 			{:else}

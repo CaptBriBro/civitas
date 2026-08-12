@@ -6,9 +6,9 @@
 	import Badge from '$lib/components/ui/Badge.svelte';
 	import { Download, CheckCircle2, ShieldAlert } from 'lucide-svelte';
 
-	let newModelName = 'llama3.2:1b';
-	let pulling = false;
-	let pullResult = '';
+	let newModelName = $state('llama3.2:1b');
+	let pulling = $state(false);
+	let pullResult = $state('');
 
 	onMount(() => {
 		if (!$hwBenchmarkStore) {
@@ -73,7 +73,7 @@
 			placeholder="es. llama3.2:1b, qwen2.5:7b"
 			class="flex-1 bg-[#FAF6F0] border border-[#E7DFD5] rounded-xl px-3 py-2 text-xs text-[#1C1917] focus:outline-none focus:ring-2 focus:ring-[#7A2222]/30 focus:border-[#7A2222] font-mono"
 		/>
-		<Button variant="primary" size="md" on:click={pullModel} disabled={pulling}>
+		<Button variant="primary" size="md" onclick={pullModel} disabled={pulling}>
 			<Download class="w-3.5 h-3.5" />
 			{pulling ? 'Download...' : 'Scarica Modello Custom'}
 		</Button>

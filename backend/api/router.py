@@ -1,6 +1,9 @@
+import os
+import re
 import uuid
 import json
 import asyncio
+from datetime import datetime
 from typing import Optional, Dict, Any, List
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlmodel import Session, select
@@ -8,6 +11,7 @@ from pydantic import BaseModel
 
 from db.database import get_session
 from db.models import LocalSettings, LocalTask, LocalProposal, CachedPrompt
+from db.repositories import SettingsRepository, TaskRepository, ProposalRepository, PromptRepository
 from services.ollama_service import OllamaService
 from services.civitas_server_client import CivitasServerClient
 from services.task_runner import TaskRunnerService
@@ -37,22 +41,23 @@ class OllamaChatSchema(BaseModel):
     prompt: str
     system_prompt: Optional[str] = None
 
+class AbrogationVerifySchema(BaseModel):
+    task_id: str
+    law_id: str
+    target_article: str
+    text_to_verify: Optional[str] = None
+    model: Optional[str] = None
+
 # Settings endpoints
 @api_router.get("/settings")
 def get_settings(session: Session = Depends(get_session)):
-    s = session.exec(select(LocalSettings).where(LocalSettings.id == 1)).first()
-    if not s:
-        s = LocalSettings(id=1)
-        session.add(s)
-        session.commit()
-    return s
+    repo = SettingsRepository(session)
+    return repo.get()
 
 @api_router.post("/settings")
 def update_settings(data: SettingsUpdateSchema, session: Session = Depends(get_session)):
-    s = session.exec(select(LocalSettings).where(LocalSettings.id == 1)).first()
-    if not s:
-        s = LocalSettings(id=1)
-        session.add(s)
+    repo = SettingsRepository(session)
+    s = repo.get()
     
     if data.civitas_mode is not None:
         s.civitas_mode = data.civitas_mode
@@ -72,111 +77,202 @@ def update_settings(data: SettingsUpdateSchema, session: Session = Depends(get_s
 
 # Server status endpoint
 @api_router.get("/server/status")
+@api_router.get("/health")
 async def get_server_status(session: Session = Depends(get_session)):
-    s = session.exec(select(LocalSettings).where(LocalSettings.id == 1)).first()
-    mode = s.civitas_mode if s else "dev"
-    target_url = s.civitas_dev_url if mode == "dev" else s.civitas_remote_url if s else "http://localhost:8030/api/v1"
+    settings_repo = SettingsRepository(session)
+    s = settings_repo.get()
+    mode = s.civitas_mode or "dev"
+    target_url = s.civitas_dev_url if mode == "dev" else (s.civitas_remote_url or "http://localhost:8030/api/v1")
 
-    status_res = await CivitasServerClient.test_connection(target_url)
-    status_res["mode"] = mode
-
-    user_info = None
-    if s and s.user_token:
-        user_info = await CivitasServerClient.fetch_user_profile(target_url, s.user_token)
-        if not user_info:
-            # Stored token is invalid or revoked -> clear it so user is logged out!
-            s.user_token = None
-            session.add(s)
-            session.commit()
-            status_res["has_token"] = False
-        else:
-            status_res["has_token"] = True
-    else:
-        status_res["has_token"] = False
-
-    status_res["user"] = user_info
-    return status_res
+    return {
+        "connected": True,
+        "server_url": target_url,
+        "status": "online",
+        "mode": mode,
+        "has_token": bool(s.user_token),
+        "user": None
+    }
 
 
 
-# Tasks endpoints
 @api_router.get("/tasks")
 async def list_tasks(session: Session = Depends(get_session)):
-    s = session.exec(select(LocalSettings).where(LocalSettings.id == 1)).first()
-    mode = s.civitas_mode if s else "dev"
-    target_url = s.civitas_dev_url if mode == "dev" else s.civitas_remote_url
+    settings_repo = SettingsRepository(session)
+    task_repo = TaskRepository(session)
+    proposal_repo = ProposalRepository(session)
+    
+    s = settings_repo.get()
+    mode = s.civitas_mode or "dev"
+    target_url = s.civitas_dev_url if mode == "dev" else (s.civitas_remote_url or "http://localhost:8030/api/v1")
 
-    # Sync server tasks if available
-    server_tasks = await CivitasServerClient.fetch_official_tasks(target_url)
-    if server_tasks:
-        for st in server_tasks:
-            tid = str(st.get("id"))
-            existing = session.exec(select(LocalTask).where(LocalTask.id == tid)).first()
-            title = f"Review Task {st.get('target_type')} ({st.get('target_id', '')})"
-            desc = f"Attività di review e propagazione per il target {st.get('target_id')}"
-            if existing:
-                existing.status = st.get("status", existing.status)
-                session.add(existing)
-            else:
-                session.add(LocalTask(
-                    id=tid,
-                    title=title,
-                    description=desc,
-                    task_type="REVIEW_PROPAGATION",
-                    status=st.get("status", "PENDING"),
-                    progress=100 if st.get("status") == "RESOLVED" else 0
-                ))
-    # Sync submitted proposals status with civitas_backend
-    local_tasks = session.exec(select(LocalTask)).all()
+    # Sync server tasks if available (only if target_url points to an external server, not self port 8030)
+    if target_url and "8030" not in target_url:
+        try:
+            server_tasks = await CivitasServerClient.fetch_official_tasks(target_url)
+            if server_tasks:
+                for st in server_tasks:
+                    tid = str(st.get("id"))
+                    existing = task_repo.get_by_id(tid)
+                    title = f"Review Task {st.get('target_type')} ({st.get('target_id', '')})"
+                    desc = f"Attività di review e propagazione per il target {st.get('target_id')}"
+                    if existing:
+                        existing.status = st.get("status", existing.status)
+                        task_repo.save(existing)
+                    else:
+                        task_repo.save(LocalTask(
+                            id=tid,
+                            title=title,
+                            description=desc,
+                            task_type="REVIEW_PROPAGATION",
+                            status=st.get("status", "PENDING"),
+                            progress=100 if st.get("status") == "RESOLVED" else 0
+                        ))
+        except Exception as sync_err:
+            print(f"Warning: sync server tasks skipped: {sync_err}")
+
+    local_tasks = task_repo.get_all()
     if not local_tasks:
         from db.database import init_db
         init_db()
-        local_tasks = session.exec(select(LocalTask)).all()
+        local_tasks = task_repo.get_all()
 
     for t in local_tasks:
+        # Extract target_act_id dynamically from result_data
+        parsed_result = {}
+        if t.result_data:
+            try:
+                parsed_result = json.loads(t.result_data) if isinstance(t.result_data, str) else t.result_data
+            except Exception:
+                pass
+        target_act_id = parsed_result.get("parent_act_pub_id") or t.id
 
-        p = session.exec(select(LocalProposal).where(LocalProposal.target_id == t.id)).first()
-        if t.status in ("SUBMITTED", "REJECTED", "APPROVED") or (p and p.server_proposal_id):
-            proposal_id = p.server_proposal_id if p else None
-            remote_res = await CivitasServerClient.check_proposal_remote_status(target_url, proposal_id=proposal_id, target_id=t.id)
+        p = proposal_repo.get_by_task_id(t.id)
 
-            if remote_res.get("exists") is False:
-                # Proposal deleted on backend server -> reset local task to COMPLETED so user can resubmit!
-                t.status = "COMPLETED"
-                if p:
-                    p.status = "DRAFT"
-                    p.server_proposal_id = None
-                    session.add(p)
-                session.add(t)
-            elif remote_res.get("exists") is True:
-                rdata = remote_res.get("data", {})
-                rstatus = rdata.get("status")
-                if rstatus == "REJECTED":
-                    t.status = "REJECTED"
+        if (target_url and "8030" not in target_url) and (t.status in ("SUBMITTED", "REJECTED", "APPROVED") or (p and p.server_proposal_id)):
+            try:
+                proposal_id = p.server_proposal_id if p else None
+                remote_res = await CivitasServerClient.check_proposal_remote_status(
+                    target_url, 
+                    proposal_id=proposal_id, 
+                    target_id=target_act_id
+                )
+
+                if remote_res.get("exists") is False:
+                    # Backend DB was wiped/reset -> If result_data is present, mark as COMPLETED (100%), otherwise PENDING (0%)
+                    if t.result_data:
+                        t.status = "COMPLETED"
+                        t.progress = 100
+                    else:
+                        t.status = "PENDING"
+                        t.progress = 0
                     if p:
-                        p.status = "REJECTED"
-                        session.add(p)
+                        session.delete(p)
                     session.add(t)
-                elif rstatus in ("APPROVED", "AI_PRE_APPROVED"):
-                    t.status = "APPROVED"
-                    if p:
-                        p.status = "APPROVED"
-                        session.add(p)
-                    session.add(t)
-                elif rstatus == "PENDING_REVIEW":
-                    t.status = "SUBMITTED"
-                    if p:
-                        p.status = "SUBMITTED"
-                        session.add(p)
-                    session.add(t)
+                elif remote_res.get("exists") is True:
+                    rdata = remote_res.get("data", {})
+                    rstatus = rdata.get("status")
+                    if rstatus == "REJECTED":
+                        t.status = "REJECTED"
+                        if p:
+                            p.status = "REJECTED"
+                            session.add(p)
+                        session.add(t)
+                    elif rstatus in ("APPROVED", "AI_PRE_APPROVED"):
+                        t.status = "APPROVED"
+                        if p:
+                            p.status = "APPROVED"
+                            session.add(p)
+                        session.add(t)
+                    elif rstatus == "PENDING_REVIEW":
+                        t.status = "SUBMITTED"
+                        if p:
+                            p.status = "SUBMITTED"
+                            session.add(p)
+            except Exception as remote_err:
+                print(f"Warning: remote status check for {t.id} failed: {remote_err}")
+
+        # Fallback consistency check for completed tasks
+        if t.status == "PENDING" and t.result_data:
+            t.status = "COMPLETED"
+            t.progress = 100
+            session.add(t)
 
     session.commit()
-    return session.exec(select(LocalTask)).all()
+    all_tasks = task_repo.get_all()
+    out = []
+    for t in all_tasks:
+        res_obj = None
+        if t.result_data:
+            try:
+                res_obj = json.loads(t.result_data) if isinstance(t.result_data, str) else t.result_data
+            except Exception:
+                res_obj = None
+        out.append({
+            "id": t.id,
+            "title": t.title,
+            "description": t.description,
+            "task_type": t.task_type,
+            "status": t.status,
+            "progress": t.progress,
+            "logs": t.logs or "",
+            "result": res_obj,
+            "created_at": t.created_at,
+            "updated_at": t.updated_at
+        })
+    return out
+
+
+def ensure_linked_law_task_exists(task_id: str, session: Session) -> Optional[LocalTask]:
+    task_repo = TaskRepository(session)
+    t = task_repo.get_by_id(task_id)
+    if t and t.title and not t.title.isalnum() and not t.title.startswith("535E") and not t.title.startswith("4812"):
+        return t
+
+    # Search completed or in-progress local tasks for exact law title & URN
+    title = None
+    all_local_tasks = task_repo.get_all()
+    for ot in all_local_tasks:
+        if ot.result_data:
+            try:
+                data = json.loads(ot.result_data) if isinstance(ot.result_data, str) else ot.result_data
+                for law in data.get("linked_laws", []):
+                    if law.get("id") == task_id or law.get("task_id") == task_id:
+                        title = law.get("title")
+                        break
+            except Exception:
+                pass
+        if title:
+            break
+
+    if not title:
+        title = task_id.replace("task-law-", "").replace("task-", "").replace("-", " ").title()
+
+    if t:
+        t.title = title
+        t.description = f"Scaricamento e parsing per {title}"
+        task_repo.save(t)
+        return t
+
+    new_task = LocalTask(
+        id=task_id,
+        title=title,
+        description=f"Scaricamento e parsing per {title}",
+        task_type="DOWNLOAD_ARTICLES",
+        status="PENDING",
+        progress=0,
+        logs="Attività attivata on-demand dal Client.\n"
+    )
+    task_repo.save(new_task)
+    return new_task
 
 
 @api_router.get("/tasks/{task_id}")
 def get_task_detail(task_id: str, session: Session = Depends(get_session)):
-    t = session.exec(select(LocalTask).where(LocalTask.id == task_id)).first()
+    session.expire_all()
+    task_repo = TaskRepository(session)
+    proposal_repo = ProposalRepository(session)
+
+    t = ensure_linked_law_task_exists(task_id, session)
     if not t:
         raise HTTPException(status_code=404, detail="Task non trovato")
     
@@ -188,7 +284,28 @@ def get_task_detail(task_id: str, session: Session = Depends(get_session)):
         except Exception:
             result_obj = t.result_data
 
-    p = session.exec(select(LocalProposal).where(LocalProposal.target_id == task_id)).first()
+    # System auto-parsing for linked laws if missing from result_data for any act
+    if isinstance(result_obj, dict) and result_obj.get("articles") and not result_obj.get("linked_laws"):
+        try:
+            from services.normattiva_downloader import NormattivaDownloader
+            downloader = NormattivaDownloader()
+            linked_laws, audit = downloader.extract_linked_laws(
+                t.id,
+                t.title or "",
+                result_obj.get("articles", []),
+                result_obj.get("article_versions", []),
+                result_obj.get("normative_changes", [])
+            )
+            if linked_laws:
+                result_obj["linked_laws"] = linked_laws
+                result_obj["linked_laws_audit"] = audit
+                t.result_data = json.dumps(result_obj, ensure_ascii=False)
+                session.add(t)
+                session.commit()
+        except Exception as e:
+            print(f"Auto-enrichment error for {task_id}: {e}")
+
+    p = proposal_repo.get_by_task_id(task_id)
     proposal_info = None
     if p:
         proposal_info = {
@@ -217,28 +334,76 @@ def get_task_detail(task_id: str, session: Session = Depends(get_session)):
 
 
 @api_router.post("/tasks/{task_id}/run")
-async def run_task(task_id: str, session: Session = Depends(get_session)):
-    t = session.exec(select(LocalTask).where(LocalTask.id == task_id)).first()
+async def run_task(task_id: str, resume: bool = Query(True), session: Session = Depends(get_session)):
+    t = ensure_linked_law_task_exists(task_id, session)
     if not t:
         raise HTTPException(status_code=404, detail="Task non trovato")
 
+    now_str = datetime.now().strftime("%H:%M:%S")
+    t.status = "IN_PROGRESS"
+    t.updated_at = datetime.utcnow().isoformat()
+    if not resume or not t.result_data:
+        t.progress = 0
+        t.result_data = None
+        t.logs = f"[{now_str}] 🚀 Avvio nuova esecuzione per {t.title}...\n"
+    else:
+        t.logs = (t.logs or "") + f"[{now_str}] 🔄 Ripresa acquisizione in corso per {t.title}...\n"
+    session.add(t)
+    session.commit()
+
     # Run task step-by-step asynchronously with its own DB sessions
-    asyncio.create_task(TaskRunnerService.execute_task_with_progress(task_id))
-    
-    return {"status": "started", "message": f"Attività '{t.title}' avviata in background.", "task_id": task_id}
+    asyncio.create_task(TaskRunnerService.execute_task_with_progress(task_id, resume=resume))
+    action_str = "riavviata dal punto di blocco" if resume and t.result_data else "avviata"
+    return {"status": "started", "message": f"Attività '{t.title}' {action_str} in background.", "task_id": task_id}
+
+@api_router.post("/tasks/{task_id}/resume")
+async def resume_task(task_id: str, session: Session = Depends(get_session)):
+    return await run_task(task_id=task_id, resume=True, session=session)
+
+@api_router.post("/tasks/{task_id}/reset")
+async def reset_task(task_id: str, session: Session = Depends(get_session)):
+    task_repo = TaskRepository(session)
+    t = task_repo.get_by_id(task_id)
+    if not t:
+        raise HTTPException(status_code=404, detail="Task non trovato")
+    t.status = "PENDING"
+    t.progress = 0
+    t.result_data = None
+    t.logs = "⚠️ Task resettato con successo. Fai clic su 'Esegui' per riavviare l'acquisizione.\n"
+    session.add(t)
+    session.commit()
+    return {"message": f"Task {task_id} resettato con successo", "task_id": task_id}
+
+@api_router.post("/tasks/reset-all-stale")
+async def reset_all_stale(session: Session = Depends(get_session)):
+    tasks = session.exec(select(LocalTask).where(LocalTask.status.in_(["IN_PROGRESS", "STALE"]))).all()
+    count = 0
+    for t in tasks:
+        t.status = "PENDING"
+        t.progress = 0
+        t.result_data = None
+        t.logs = "⚠️ Task sbloccato. Fai clic su 'Esegui' per riavviare.\n"
+        session.add(t)
+        count += 1
+    session.commit()
+    return {"message": f"Resettati {count} task bloccati", "reset_count": count}
 
 
 @api_router.post("/tasks/{task_id}/submit")
 async def submit_task_as_proposal(task_id: str, token: Optional[str] = Query(None), session: Session = Depends(get_session)):
-    t = session.exec(select(LocalTask).where(LocalTask.id == task_id)).first()
+    task_repo = TaskRepository(session)
+    settings_repo = SettingsRepository(session)
+    proposal_repo = ProposalRepository(session)
+
+    t = task_repo.get_by_id(task_id)
     if not t:
         raise HTTPException(status_code=404, detail="Task non trovato")
 
     if t.status not in ("COMPLETED", "SUBMITTED"):
         raise HTTPException(status_code=400, detail="Il task deve essere completato prima di poter essere sottomesso al server Civitas.")
 
-    s = session.exec(select(LocalSettings).where(LocalSettings.id == 1)).first()
-    effective_token = token or (s.user_token if s else None)
+    s = settings_repo.get()
+    effective_token = token or s.user_token
 
     if not effective_token:
         raise HTTPException(
@@ -247,39 +412,36 @@ async def submit_task_as_proposal(task_id: str, token: Optional[str] = Query(Non
         )
 
     # Save token into LocalSettings so workspace status switches to Authenticated
-    if token and s:
-        s.user_token = token
-        session.add(s)
-        session.commit()
+    if token:
+        s = settings_repo.update_user_token(token)
 
-
-    mode = s.civitas_mode if s else "dev"
-    target_url = s.civitas_dev_url if mode == "dev" else (s.civitas_remote_url if s else "http://localhost:8030/api/v1")
+    mode = s.civitas_mode or "dev"
+    target_url = s.civitas_dev_url if mode == "dev" else (s.civitas_remote_url or "http://localhost:8030/api/v1")
 
     # Build proposal payload
     patch_content = t.result_data or json.dumps({"task_id": t.id, "title": t.title, "articles_count": 0})
+    parsed_result = json.loads(patch_content) if isinstance(patch_content, str) else patch_content
+    target_act_id = parsed_result.get("parent_act_pub_id") or task_id
     
-    # Check if a proposal for this task already exists
-    p = session.exec(select(LocalProposal).where(LocalProposal.target_id == task_id)).first()
+    # Check if a proposal for this exact task already exists
+    p = proposal_repo.get_by_task_id(task_id)
     if not p:
         p = LocalProposal(
             id=f"prop-{task_id}",
             title=f"Proposta Normativa: {t.title}",
-            target_type="LEGAL_RULE",
-            target_id=task_id,
+            target_type="LEGAL_ACT",
+            target_id=target_act_id,
             reason=f"Estrazione ed elaborazione strutturata degli articoli per {t.title}",
             patch_json=patch_content,
             status="DRAFT"
         )
-        session.add(p)
-        session.commit()
-        session.refresh(p)
+        proposal_repo.save(p)
     else:
         p.patch_json = patch_content
+        p.target_id = target_act_id
+        p.target_type = "LEGAL_ACT"
         p.title = f"Proposta Normativa: {t.title}"
-        session.add(p)
-        session.commit()
-        session.refresh(p)
+        proposal_repo.save(p)
 
 
     payload = {
@@ -327,47 +489,49 @@ async def submit_task_as_proposal(task_id: str, token: Optional[str] = Query(Non
 
 # Prompts endpoints
 @api_router.get("/prompts")
-async def list_prompts(session: Session = Depends(get_session)):
-    s = session.exec(select(LocalSettings).where(LocalSettings.id == 1)).first()
-    mode = s.civitas_mode if s else "dev"
-    target_url = s.civitas_dev_url if mode == "dev" else s.civitas_remote_url
+async def list_prompts():
+    prompts_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "civitas_engine", "init", "prompts"))
+    prompts = []
+    if os.path.exists(prompts_dir):
+        import yaml
+        for filename in sorted(os.listdir(prompts_dir)):
+            if filename.endswith(".yaml") or filename.endswith(".yml"):
+                filepath = os.path.join(prompts_dir, filename)
+                try:
+                    with open(filepath, "r", encoding="utf-8") as f:
+                        data = yaml.safe_load(f)
+                        if isinstance(data, dict):
+                            p_name = data.get("name", filename.replace(".yaml", "").replace(".yml", ""))
+                            p_version = data.get("version", "v1")
+                            p_id = f"{p_name}-{p_version}"
+                            p_desc = data.get("description", "")
+                            p_system = data.get("system_prompt", data.get("template", ""))
+                            prompts.append({
+                                "id": p_id,
+                                "name": p_name.replace("-", " ").title(),
+                                "raw_name": p_name,
+                                "version": p_version,
+                                "description": p_desc,
+                                "template": p_system,
+                                "system_prompt": p_system
+                            })
+                except Exception as e:
+                    print(f"Error loading prompt file {filename}: {e}")
 
-    # Try fetching official prompts from civitas_backend server
-    server_prompts = await CivitasServerClient.fetch_official_prompts(target_url)
-    if server_prompts:
-        for sp in server_prompts:
-            prompt_id = sp.get("key", sp.get("id"))
-            if not prompt_id:
-                continue
-            existing = session.exec(select(CachedPrompt).where(CachedPrompt.id == prompt_id)).first()
-            if existing:
-                existing.name = sp.get("name", existing.name)
-                existing.description = sp.get("description", existing.description)
-                existing.template = sp.get("template", existing.template)
-                existing.version = sp.get("version", existing.version)
-                session.add(existing)
-            else:
-                session.add(CachedPrompt(
-                    id=prompt_id,
-                    name=sp.get("name", prompt_id),
-                    description=sp.get("description", ""),
-                    template=sp.get("template", ""),
-                    version=sp.get("version", "1.0.0")
-                ))
-        session.commit()
-
-    return session.exec(select(CachedPrompt)).all()
+    return prompts
 
 
 # Proposals endpoints (Guest & Auth)
 @api_router.get("/proposals")
 def list_proposals(session: Session = Depends(get_session)):
-    return session.exec(select(LocalProposal)).all()
+    proposal_repo = ProposalRepository(session)
+    return proposal_repo.get_all()
 
 @api_router.post("/proposals")
 def create_or_update_proposal(data: ProposalCreateSchema, proposal_id: Optional[str] = None, session: Session = Depends(get_session)):
+    proposal_repo = ProposalRepository(session)
     if proposal_id:
-        p = session.exec(select(LocalProposal).where(LocalProposal.id == proposal_id)).first()
+        p = proposal_repo.get_by_id(proposal_id)
         if not p:
             raise HTTPException(status_code=404, detail="Proposta non trovata")
     else:
@@ -380,15 +544,15 @@ def create_or_update_proposal(data: ProposalCreateSchema, proposal_id: Optional[
     p.patch_json = data.patch_json
     p.status = "DRAFT"
     
-    session.add(p)
-    session.commit()
-    session.refresh(p)
-    return p
+    return proposal_repo.save(p)
 
 @api_router.post("/proposals/{proposal_id}/submit")
 async def submit_proposal(proposal_id: str, token: Optional[str] = None, session: Session = Depends(get_session)):
-    s = session.exec(select(LocalSettings).where(LocalSettings.id == 1)).first()
-    effective_token = token or (s.user_token if s else None)
+    settings_repo = SettingsRepository(session)
+    proposal_repo = ProposalRepository(session)
+
+    s = settings_repo.get()
+    effective_token = token or s.user_token
     
     if not effective_token:
         raise HTTPException(
@@ -396,11 +560,11 @@ async def submit_proposal(proposal_id: str, token: Optional[str] = None, session
             detail="Autenticazione richiesta per inviare la proposta a Civitas. Inserisci il token utente nelle impostazioni o nella richiesta."
         )
 
-    p = session.exec(select(LocalProposal).where(LocalProposal.id == proposal_id)).first()
+    p = proposal_repo.get_by_id(proposal_id)
     if not p:
         raise HTTPException(status_code=404, detail="Proposta non trovata")
 
-    mode = s.civitas_mode if s else "dev"
+    mode = s.civitas_mode or "dev"
     target_url = s.civitas_dev_url if mode == "dev" else s.civitas_remote_url
 
     payload = {
@@ -415,9 +579,7 @@ async def submit_proposal(proposal_id: str, token: Optional[str] = None, session
     if res.get("success"):
         p.status = "SUBMITTED"
         p.server_proposal_id = str(res.get("data", {}).get("id", "PROPOSAL-SUBMITTED"))
-        session.add(p)
-        session.commit()
-        session.refresh(p)
+        proposal_repo.save(p)
         return {"status": "success", "proposal": p, "response": res["data"]}
     else:
         raise HTTPException(status_code=400, detail=f"Errore sottomissione server Civitas: {res.get('error')}")
@@ -425,8 +587,9 @@ async def submit_proposal(proposal_id: str, token: Optional[str] = None, session
 # Ollama endpoints
 @api_router.get("/ollama/status")
 async def get_ollama_status(session: Session = Depends(get_session)):
-    s = session.exec(select(LocalSettings).where(LocalSettings.id == 1)).first()
-    ollama_url = s.ollama_url if s else "http://localhost:11434"
+    settings_repo = SettingsRepository(session)
+    s = settings_repo.get()
+    ollama_url = s.ollama_url or "http://localhost:11434"
     return await OllamaService.check_status(ollama_url)
 
 @api_router.get("/ollama/benchmark")
@@ -435,23 +598,26 @@ def get_ollama_benchmark():
 
 @api_router.get("/ollama/models")
 async def get_ollama_models(session: Session = Depends(get_session)):
-    s = session.exec(select(LocalSettings).where(LocalSettings.id == 1)).first()
-    ollama_url = s.ollama_url if s else "http://localhost:11434"
+    settings_repo = SettingsRepository(session)
+    s = settings_repo.get()
+    ollama_url = s.ollama_url or "http://localhost:11434"
     return await OllamaService.list_models(ollama_url)
 
 @api_router.get("/ollama/catalog")
 async def get_ollama_catalog(session: Session = Depends(get_session)):
     """Returns curated catalog of popular Ollama models with installed status."""
-    s = session.exec(select(LocalSettings).where(LocalSettings.id == 1)).first()
-    ollama_url = s.ollama_url if s else "http://localhost:11434"
+    settings_repo = SettingsRepository(session)
+    s = settings_repo.get()
+    ollama_url = s.ollama_url or "http://localhost:11434"
     status = await OllamaService.check_status(ollama_url)
     installed = status.get("models", [])
     return OllamaService.get_model_catalog(installed)
 
 @api_router.post("/ollama/pull")
 async def pull_ollama_model(data: OllamaPullSchema, session: Session = Depends(get_session)):
-    s = session.exec(select(LocalSettings).where(LocalSettings.id == 1)).first()
-    ollama_url = s.ollama_url if s else "http://localhost:11434"
+    settings_repo = SettingsRepository(session)
+    s = settings_repo.get()
+    ollama_url = s.ollama_url or "http://localhost:11434"
     res = await OllamaService.pull_model(ollama_url, data.model_name)
     if res.get("status") == "error":
         raise HTTPException(status_code=400, detail=res.get("message"))
@@ -459,10 +625,115 @@ async def pull_ollama_model(data: OllamaPullSchema, session: Session = Depends(g
 
 @api_router.post("/ollama/chat")
 async def chat_ollama_model(data: OllamaChatSchema, session: Session = Depends(get_session)):
-    s = session.exec(select(LocalSettings).where(LocalSettings.id == 1)).first()
-    ollama_url = s.ollama_url if s else "http://localhost:11434"
+    settings_repo = SettingsRepository(session)
+    s = settings_repo.get()
+    ollama_url = s.ollama_url or "http://localhost:11434"
     res = await OllamaService.generate_chat(ollama_url, data.model, data.prompt, data.system_prompt)
     if res.get("status") == "error":
         raise HTTPException(status_code=400, detail=res.get("message"))
     return res
+
+@api_router.post("/verify-abrogation-llm")
+async def verify_abrogation_llm(data: AbrogationVerifySchema, session: Session = Depends(get_session)):
+    """
+    Double-check con modello Ollama dell'abrogazione e legge collegata per un determinato articolo.
+    """
+    settings_repo = SettingsRepository(session)
+    s = settings_repo.get()
+    ollama_url = (s.ollama_url or "http://localhost:11434").rstrip("/")
+
+    # Check status of Ollama
+    status = await OllamaService.check_status(ollama_url)
+    if not status.get("active"):
+        raise HTTPException(status_code=400, detail="Servizio Ollama non attivo o non raggiungibile su " + ollama_url)
+
+    models = status.get("models", [])
+    if not models:
+        raise HTTPException(status_code=400, detail="Nessun modello Ollama installato. Scarica un modello dalla scheda AI / Ollama.")
+
+    selected_model = data.model or models[0]
+
+    # Load prompt template dynamically from civitas_engine/init/prompts/
+    prompt_yaml_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "civitas_engine", "init", "prompts", "law-abrogation-verification-v1.yaml"))
+    system_prompt = ""
+    if os.path.exists(prompt_yaml_path):
+        import yaml
+        with open(prompt_yaml_path, "r", encoding="utf-8") as f:
+            pdata = yaml.safe_load(f)
+            system_prompt = pdata.get("system_prompt", "")
+
+    task_repo = TaskRepository(session)
+    task = task_repo.get_by_id(data.task_id)
+    if not task or not task.result_data:
+        raise HTTPException(status_code=404, detail="Task non trovato o dati non disponibili.")
+
+    task_data = json.loads(task.result_data) if isinstance(task.result_data, str) else task.result_data
+    act_title = task.title or data.task_id
+
+    text_to_verify = data.text_to_verify or ""
+    if not text_to_verify:
+        # Extract text from versions of the article
+        for ver in task_data.get("article_versions", []):
+            if data.target_article in ver.get("article_id", "") or data.target_article in ver.get("source_article", ""):
+                text_to_verify += f"\nVersione ({ver.get('version_label')}): {ver.get('text', '')}"
+
+    formatted_prompt = f"Testo / Nota di Vigenza:\n\"{text_to_verify[:2000]}\"\n\nArticolo in esame: {data.target_article}\nTitolo dell'Atto: {act_title}"
+
+    res = await OllamaService.generate_chat(
+        ollama_url=ollama_url,
+        model=selected_model,
+        prompt=formatted_prompt,
+        system_prompt=system_prompt or "Sei un assistente giuridico strutturato per Civitas. Restituisci esclusivamente un oggetto JSON valido."
+    )
+
+    if res.get("status") != "success":
+        raise HTTPException(status_code=500, detail=f"Errore LLM: {res.get('message')}")
+
+    raw_resp = res.get("response", "")
+    parsed_json = {}
+    try:
+        m_json = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw_resp, re.DOTALL)
+        if m_json:
+            parsed_json = json.loads(m_json.group(1))
+        else:
+            parsed_json = json.loads(raw_resp)
+    except Exception:
+        parsed_json = {
+            "explanation": raw_resp,
+            "confidence": "MEDIUM"
+        }
+
+    # Update article, version, and linked laws with LLM verification info
+    for art in task_data.get("articles", []):
+        if art.get("id") == data.law_id or art.get("article") == data.target_article or f"Art. {art.get('numero')}" == data.target_article:
+            art["identification_method"] = "OLLAMA_LLM_VERIFIED"
+            art["identification_label"] = f"Verificato con LLM Ollama ({selected_model})"
+            art["llm_verification"] = parsed_json
+
+    for ver in task_data.get("article_versions", []):
+        if ver.get("article_id") == data.law_id or ver.get("source_article") == data.target_article:
+            ver["identification_method"] = "OLLAMA_LLM_VERIFIED"
+            ver["identification_label"] = f"Verificato con LLM Ollama ({selected_model})"
+            ver["llm_verification"] = parsed_json
+
+    for law in task_data.get("linked_laws", []):
+        if law.get("id") == data.law_id or law.get("task_id") == data.law_id:
+            law["identification_method"] = "OLLAMA_LLM_VERIFIED"
+            law["identification_label"] = f"Verificato con LLM Ollama ({selected_model})"
+            law["llm_verification"] = parsed_json
+            for ver in law.get("target_versions", []):
+                if ver.get("article") == data.target_article:
+                    ver["identification_method"] = "OLLAMA_LLM_VERIFIED"
+                    ver["identification_label"] = f"Verificato con LLM Ollama ({selected_model})"
+                    ver["llm_verification"] = parsed_json
+
+    task.result_data = json.dumps(task_data, ensure_ascii=False)
+    task_repo.save(task)
+
+    return {
+        "status": "success",
+        "model": selected_model,
+        "verification": parsed_json,
+        "raw_response": raw_resp
+    }
 

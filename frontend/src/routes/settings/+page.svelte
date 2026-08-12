@@ -5,28 +5,30 @@
 	import { Save, Settings, Eye, EyeOff, CheckCircle2, LogOut } from 'lucide-svelte';
 	import { onMount } from 'svelte';
 
-	let mode = 'dev';
-	let devUrl = 'http://localhost:8030/api/v1';
-	let remoteUrl = 'https://api.civitas.org/api/v1';
-	let ollamaUrl = 'http://localhost:11434';
-	let token = '';
+	let mode = $state('dev');
+	let devUrl = $state('http://localhost:8030/api/v1');
+	let remoteUrl = $state('https://api.civitas.org/api/v1');
+	let ollamaUrl = $state('http://localhost:11434');
+	let token = $state('');
 
-	let showToken = false;
-	let saving = false;
-	let message = '';
+	let showToken = $state(false);
+	let saving = $state(false);
+	let message = $state('');
 
 	onMount(async () => {
 		await fetchSettings();
 		await fetchServerStatus();
 	});
 
-	$: if ($settingsStore) {
-		mode = $settingsStore.civitas_mode || 'dev';
-		devUrl = $settingsStore.civitas_dev_url || 'http://localhost:8030/api/v1';
-		remoteUrl = $settingsStore.civitas_remote_url || 'https://api.civitas.org/api/v1';
-		ollamaUrl = $settingsStore.ollama_url || 'http://localhost:11434';
-		token = $settingsStore.user_token || '';
-	}
+	$effect(() => {
+		if ($settingsStore) {
+			mode = $settingsStore.civitas_mode || 'dev';
+			devUrl = $settingsStore.civitas_dev_url || 'http://localhost:8030/api/v1';
+			remoteUrl = $settingsStore.civitas_remote_url || 'https://api.civitas.org/api/v1';
+			ollamaUrl = $settingsStore.ollama_url || 'http://localhost:11434';
+			token = $settingsStore.user_token || '';
+		}
+	});
 
 	async function saveSettings() {
 		saving = true;
@@ -94,7 +96,7 @@
 	</div>
 
 	<Card title="Configurazione Server & Autenticazione">
-		<form on:submit|preventDefault={saveSettings} class="space-y-4 mt-2">
+		<form onsubmit={saveSettings} class="space-y-4 mt-2">
 			
 			<!-- Mode Selector -->
 			<div>
@@ -155,7 +157,7 @@
 					/>
 					<button
 						type="button"
-						on:click={() => (showToken = !showToken)}
+						onclick={() => (showToken = !showToken)}
 						class="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#78716C] hover:text-[#1C1917] p-1 rounded-lg hover:bg-[#E7DFD5]/50 transition-colors"
 						title={showToken ? 'Nascondi token' : 'Mostra token'}
 					>
@@ -182,7 +184,7 @@
 				</Button>
 
 				{#if $settingsStore?.user_token}
-					<Button type="button" variant="outline" size="md" on:click={logoutUser} disabled={saving}>
+					<Button type="button" variant="outline" size="md" onclick={logoutUser} disabled={saving}>
 						<LogOut class="w-3.5 h-3.5 text-rose-700" />
 						Disconnetti (Logout)
 					</Button>

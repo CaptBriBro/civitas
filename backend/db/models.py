@@ -3,6 +3,7 @@ from typing import Optional
 from sqlmodel import SQLModel, Field
 
 class LocalSettings(SQLModel, table=True):
+    __table_args__ = {"extend_existing": True}
     id: int = Field(default=1, primary_key=True)
     civitas_mode: str = Field(default="dev")  # "dev" or "remote"
     civitas_dev_url: str = Field(default="http://localhost:8030/api/v1")
@@ -12,6 +13,7 @@ class LocalSettings(SQLModel, table=True):
     updated_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
 
 class LocalTask(SQLModel, table=True):
+    __table_args__ = {"extend_existing": True}
     id: str = Field(primary_key=True)
     title: str
     description: str
@@ -24,6 +26,7 @@ class LocalTask(SQLModel, table=True):
     updated_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
 
 class LocalProposal(SQLModel, table=True):
+    __table_args__ = {"extend_existing": True}
     id: str = Field(primary_key=True)
     title: str
     target_type: str  # LEGAL_RULE, FACT_PATTERN, PROVISION, CONSTITUTIONAL_SOURCE
@@ -36,6 +39,7 @@ class LocalProposal(SQLModel, table=True):
     updated_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
 
 class CachedPrompt(SQLModel, table=True):
+    __table_args__ = {"extend_existing": True}
     id: str = Field(primary_key=True)
     name: str
     description: str

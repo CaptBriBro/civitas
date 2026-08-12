@@ -5,9 +5,9 @@
 	import Badge from '$lib/components/ui/Badge.svelte';
 	import { Cpu, CheckCircle, AlertTriangle } from 'lucide-svelte';
 
-	let customUrl = $settingsStore.ollama_url || 'http://localhost:11434';
-	let saving = false;
-	let message = '';
+	let customUrl = $state($settingsStore.ollama_url || 'http://localhost:11434');
+	let saving = $state(false);
+	let message = $state('');
 
 	async function saveOllamaUrl() {
 		saving = true;
@@ -24,7 +24,7 @@
 				message = 'Porta/Host Ollama aggiornata con successo!';
 			}
 		} catch (e) {
-			message = 'Errore durante l\'aggiornamento.';
+			message = "Errore durante l'aggiornamento.";
 		} finally {
 			saving = false;
 		}
@@ -54,7 +54,7 @@
 			placeholder="http://localhost:11434"
 			class="flex-1 bg-[#FAF6F0] border border-[#E7DFD5] rounded-xl px-3 py-2 text-xs text-[#1C1917] focus:outline-none focus:ring-2 focus:ring-[#7A2222]/30 focus:border-[#7A2222] font-mono"
 		/>
-		<Button variant="primary" size="md" on:click={saveOllamaUrl} disabled={saving}>
+		<Button variant="primary" size="md" onclick={saveOllamaUrl} disabled={saving}>
 			{saving ? 'Salvataggio...' : 'Applica & Testa'}
 		</Button>
 	</div>

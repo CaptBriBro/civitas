@@ -13,13 +13,13 @@
 	import Badge from '$lib/components/ui/Badge.svelte';
 	import { Download, Check, Filter, Sparkles, RefreshCw, CheckCircle2, ShieldAlert } from 'lucide-svelte';
 
-	let activeCategory = 'Tutti';
+	let activeCategory = $state('Tutti');
 	let categories = ['Tutti', 'Generale', 'Ragionamento', 'Codice', 'Embedding'];
-	let activeCompatFilter: 'all' | 'compatible' | 'incompatible' = 'all';
+	let activeCompatFilter = $state<'all' | 'compatible' | 'incompatible'>('all');
 
-	let downloadingModel: string | null = null;
-	let pullResult = '';
-	let pullSuccess = false;
+	let downloadingModel = $state<string | null>(null);
+	let pullResult = $state('');
+	let pullSuccess = $state(false);
 
 	onMount(() => {
 		fetchModelCatalog();
@@ -46,14 +46,10 @@
 		}
 
 		const compatible = totalRam >= reqRam;
-		return {
-			compatible,
-			reqRam,
-			totalRam
-		};
+		return { compatible, reqRam, totalRam };
 	}
 
-	$: filteredModels = $modelCatalogStore.filter((m) => {
+	let filteredModels = $derived($modelCatalogStore.filter((m) => {
 		const matchesCategory = activeCategory === 'Tutti' || m.category === activeCategory;
 		const hw = getHardwareCompatibility(m.params, m.name);
 
@@ -65,10 +61,10 @@
 		}
 
 		return matchesCategory && matchesCompat;
-	});
+	}));
 
-	$: compatibleCount = $modelCatalogStore.filter(m => getHardwareCompatibility(m.params, m.name).compatible).length;
-	$: incompatibleCount = $modelCatalogStore.filter(m => !getHardwareCompatibility(m.params, m.name).compatible).length;
+	let compatibleCount = $derived($modelCatalogStore.filter(m => getHardwareCompatibility(m.params, m.name).compatible).length);
+	let incompatibleCount = $derived($modelCatalogStore.filter(m => !getHardwareCompatibility(m.params, m.name).compatible).length);
 
 	async function pullCatalogModel(modelName: string) {
 		downloadingModel = modelName;
@@ -113,7 +109,7 @@
 		</div>
 
 		<button
-			on:click={() => {
+			onclick={() => {
 				fetchModelCatalog();
 				fetchHwBenchmark();
 			}}
@@ -131,14 +127,14 @@
 		<div class="flex items-center gap-2 flex-wrap">
 			<span class="text-xs font-semibold text-[#1C1917] shrink-0">Filtra per Requisiti PC:</span>
 			<button
-				on:click={() => (activeCompatFilter = 'all')}
+				onclick={() => (activeCompatFilter = 'all')}
 				class="px-3 py-1 rounded-xl text-xs font-semibold transition-all {activeCompatFilter === 'all' ? 'bg-[#7A2222] text-white shadow-xs' : 'bg-[#FAF6F0] text-[#57534E] hover:bg-[#F5EBE6] border border-[#E7DFD5]'}"
 			>
 				Tutti ({$modelCatalogStore.length})
 			</button>
 
 			<button
-				on:click={() => (activeCompatFilter = 'compatible')}
+				onclick={() => (activeCompatFilter = 'compatible')}
 				class="px-3 py-1 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 {activeCompatFilter === 'compatible' ? 'bg-emerald-700 text-white shadow-xs' : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-300'}"
 			>
 				<CheckCircle2 class="w-3 h-3" />
@@ -146,7 +142,7 @@
 			</button>
 
 			<button
-				on:click={() => (activeCompatFilter = 'incompatible')}
+				onclick={() => (activeCompatFilter = 'incompatible')}
 				class="px-3 py-1 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 {activeCompatFilter === 'incompatible' ? 'bg-purple-800 text-white shadow-xs' : 'bg-purple-50 text-purple-900 hover:bg-purple-100 border border-purple-300'}"
 			>
 				<ShieldAlert class="w-3 h-3" />
@@ -159,7 +155,7 @@
 			<span class="text-xs font-semibold text-[#1C1917] shrink-0 mr-1">Categoria:</span>
 			{#each categories as cat}
 				<button
-					on:click={() => (activeCategory = cat)}
+					onclick={() => (activeCategory = cat)}
 					class="px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 {activeCategory === cat ? 'bg-[#57534E] text-white shadow-xs' : 'bg-[#FAF6F0] text-[#57534E] hover:bg-[#F5EBE6] hover:text-[#7A2222] border border-[#E7DFD5]'}"
 				>
 					{#if activeCategory === cat}
@@ -185,7 +181,7 @@
 				{/if}
 				<span>{pullResult}</span>
 			</div>
-			<button on:click={() => (pullResult = '')} class="text-xs opacity-60 hover:opacity-100 font-sans">✕</button>
+			<button onclick={() => (pullResult = '')} class="text-xs opacity-60 hover:opacity-100 font-sans">✕</button>
 		</div>
 	{/if}
 
@@ -239,7 +235,7 @@
 							<Button
 								variant={hw.compatible ? 'primary' : 'outline'}
 								size="sm"
-								on:click={() => pullCatalogModel(m.name)}
+								onclick={() => pullCatalogModel(m.name)}
 								disabled={downloadingModel !== null}
 							>
 								{#if downloadingModel === m.name}

@@ -87,20 +87,34 @@ class NormattivaClient:
         err_detail = str(last_exc)
         raise NormattivaError(f"Errore connessione Normattiva ({err_detail})")
 
-    def warmup(self, urn: str, force: bool = False) -> None:
-        if not force and self._warmed_urn == urn:
-            return
+    def warmup(self, urn: str, force: bool = False) -> tuple[str, str]:
+        if not force and self._warmed_urn == urn and hasattr(self, "_last_act_info") and self._last_act_info:
+            return self._last_act_info
         self._warmed_urn = urn
-        self._get(f"{self.base_url}/uri-res/N2Ls?{urn}")
+        try:
+            resp_text = self._get(f"{self.base_url}/uri-res/N2Ls?{urn}")
+            cod_m = re.search(r"codiceRedazionale=([^\&\'\"]+)", resp_text)
+            gu_m = re.search(r"dataPubblicazioneGazzetta=([^\&\'\"]+)", resp_text)
+            cod = cod_m.group(1) if cod_m else ""
+            gu = gu_m.group(1).split()[0] if gu_m else ""
+            self._last_act_info = (cod, gu)
+            return self._last_act_info
+        except Exception:
+            return ("", "")
 
     def get_tree(self, codice_redazionale: str, data_gazzetta: Union[date, str], urn: str) -> str:
-        self.warmup(urn)
-        dgu_str = data_gazzetta.isoformat() if hasattr(data_gazzetta, "isoformat") else str(data_gazzetta)
-        url = (
-            f"{self.base_url}/atto/caricaDettaglioAtto"
-            f"?atto.dataPubblicazioneGazzetta={dgu_str}"
-            f"&atto.codiceRedazionale={codice_redazionale}&tipoDettaglio=multivigenza"
-        )
+        cod, dgu = self.warmup(urn)
+        cod_redaz = codice_redazionale or cod
+        dgu_str = (data_gazzetta.isoformat() if hasattr(data_gazzetta, "isoformat") else str(data_gazzetta)) if data_gazzetta else dgu
+        
+        if cod_redaz and dgu_str:
+            url = (
+                f"{self.base_url}/atto/caricaDettaglioAtto"
+                f"?atto.dataPubblicazioneGazzetta={dgu_str}"
+                f"&atto.codiceRedazionale={cod_redaz}&tipoDettaglio=multivigenza"
+            )
+        else:
+            url = f"{self.base_url}/atto/caricaDettaglioAtto?tipoDettaglio=multivigenza"
         return self._get(url)
 
     def get_article_html(self, carica_params: str, urn: str) -> str:

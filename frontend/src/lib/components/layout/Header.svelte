@@ -1,15 +1,22 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { serverStatusStore, fetchServerStatus } from '$lib/stores/appState';
-	import { Search, Server, Cpu, Key, RefreshCw, User } from 'lucide-svelte';
+	import { RefreshCw, Server, Key, User } from 'lucide-svelte';
 	import Badge from '$lib/components/ui/Badge.svelte';
 
-	let loading = false;
+	let loading = $state(false);
 
 	async function refresh() {
 		loading = true;
 		await fetchServerStatus();
 		loading = false;
 	}
+
+	onMount(() => {
+		fetchServerStatus();
+		const interval = setInterval(fetchServerStatus, 2000);
+		return () => clearInterval(interval);
+	});
 </script>
 
 <header class="sticky top-0 z-40 bg-[#FAF6F0]/90 backdrop-blur-md border-b border-[#E7DFD5] px-4 lg:px-8 py-3 flex items-center justify-between transition-all">
@@ -45,13 +52,13 @@
 			{/if}
 
 			{#if $serverStatusStore.connected}
-				<span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" title="Server Connesso"></span>
+				<span class="w-3 h-3 rounded-full bg-[#10B981] ring-4 ring-[#10B981]/20 animate-pulse" title="Server Backend Raggiungibile (ONLINE)"></span>
 			{:else}
-				<span class="w-2.5 h-2.5 rounded-full bg-rose-500" title="Server Disconnesso"></span>
+				<span class="w-3 h-3 rounded-full bg-[#EF4444] ring-4 ring-[#EF4444]/20" title="Server Backend Non Raggiungibile (OFFLINE)"></span>
 			{/if}
 		</div>
 
-		<button on:click={refresh} class="p-1 text-[#78716C] hover:text-[#7A2222] transition-colors" title="Aggiorna Stato">
+		<button onclick={refresh} class="p-1 text-[#78716C] hover:text-[#7A2222] transition-colors" title="Aggiorna Stato">
 			<RefreshCw class="w-3.5 h-3.5 {loading ? 'animate-spin' : ''}" />
 		</button>
 	</div>

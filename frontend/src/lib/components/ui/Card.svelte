@@ -1,6 +1,11 @@
 <script lang="ts">
-	export let title: string = '';
-	export let subtitle: string = '';
+	interface Props {
+		title?: string;
+		subtitle?: string;
+		children?: any;
+	}
+
+	let { title = '', subtitle = '', children }: Props = $props();
 </script>
 
 <div class="bg-white rounded-2xl p-5 sm:p-6 border border-[#E7DFD5] shadow-xs">
@@ -14,5 +19,5 @@
 			{/if}
 		</div>
 	{/if}
-	<slot />
+	{@render children?.()}
 </div>
