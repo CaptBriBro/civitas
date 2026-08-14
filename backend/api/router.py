@@ -3,7 +3,7 @@ import re
 import uuid
 import json
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlmodel import Session, select
@@ -22,6 +22,7 @@ api_router = APIRouter()
 class SettingsUpdateSchema(BaseModel):
     target_civitas_url: Optional[str] = None
     ollama_url: Optional[str] = None
+    default_ollama_model: Optional[str] = None
     user_identity: Optional[str] = None
     server_auth_token: Optional[str] = None
 
@@ -45,6 +46,7 @@ class NormativeReferencesExtractSchema(BaseModel):
     target_article: Optional[str] = None
     model: Optional[str] = None
     text_to_analyze: Optional[str] = None
+    only_regex: Optional[bool] = False
 
 class AbrogationVerifySchema(BaseModel):
     task_id: str
@@ -68,6 +70,8 @@ def update_settings(data: SettingsUpdateSchema, session: Session = Depends(get_s
         s.target_civitas_url = data.target_civitas_url.rstrip("/")
     if data.ollama_url is not None:
         s.ollama_url = data.ollama_url.rstrip("/")
+    if data.default_ollama_model is not None:
+        s.default_ollama_model = data.default_ollama_model
     if data.user_identity is not None:
         s.user_identity = data.user_identity
     if data.server_auth_token is not None:
@@ -195,6 +199,8 @@ async def list_tasks(session: Session = Depends(get_session)):
             t.status = "COMPLETED"
             t.progress = 100
             session.add(t)
+        else:
+            _check_stale_task(t, session)
 
     session.commit()
     all_tasks = task_repo.get_all()
@@ -265,6 +271,24 @@ def ensure_linked_law_task_exists(task_id: str, session: Session) -> Optional[Lo
     return new_task
 
 
+def _check_stale_task(t: LocalTask, session: Session) -> bool:
+    if t and t.status == "IN_PROGRESS" and t.updated_at:
+        try:
+            upd_str = t.updated_at.replace("Z", "+00:00")
+            upd_dt = datetime.fromisoformat(upd_str)
+            if upd_dt.tzinfo is None:
+                upd_dt = upd_dt.replace(tzinfo=timezone.utc)
+            now_dt = datetime.now(timezone.utc)
+            if (now_dt - upd_dt).total_seconds() > 600:
+                t.status = "STALE"
+                t.logs = (t.logs or "") + f"\n⚠️ [STALE AUTOMATICO] Nessun aggiornamento dal server di origine da oltre 10 minuti. Attività sbloccata come STALE.\n"
+                session.add(t)
+                session.commit()
+                return True
+        except Exception as err:
+            print(f"Error checking stale status: {err}")
+    return False
+
 @api_router.get("/tasks/{task_id}")
 def get_task_detail(task_id: str, session: Session = Depends(get_session)):
     session.expire_all()
@@ -274,6 +298,8 @@ def get_task_detail(task_id: str, session: Session = Depends(get_session)):
     t = ensure_linked_law_task_exists(task_id, session)
     if not t:
         raise HTTPException(status_code=404, detail="Task non trovato")
+
+    _check_stale_task(t, session)
     
     # Parse result_data if available
     result_obj = None
@@ -702,16 +728,35 @@ async def verify_abrogation_llm(data: AbrogationVerifySchema, session: Session =
     raw_resp = res.get("response", "")
     parsed_json = {}
     try:
-        m_json = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw_resp, re.DOTALL)
+        m_json = re.search(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", raw_resp, re.DOTALL)
         if m_json:
             parsed_json = json.loads(m_json.group(1))
         else:
-            parsed_json = json.loads(raw_resp)
+            m_brace = re.search(r"(\{[\s\S]*\})", raw_resp, re.DOTALL)
+            if m_brace:
+                parsed_json = json.loads(m_brace.group(1))
+            else:
+                parsed_json = json.loads(raw_resp)
     except Exception:
         parsed_json = {
             "explanation": raw_resp,
-            "confidence": "MEDIUM"
+            "confidence": 0.5
         }
+
+    # Sanitize repealing_source_article if LLM returned "Art. 73 (ipotesi)" or non-explicit strings
+    src_art = parsed_json.get("repealing_source_article")
+    if src_art and isinstance(src_art, str):
+        if "ipotesi" in src_art.lower() or "presunto" in src_art.lower() or "non disponibile" in src_art.lower() or "sconosciuto" in src_art.lower():
+            clean_art = re.sub(r"\s*\(.*?\)", "", src_art).strip()
+            if not clean_art or not re.search(r"\d", clean_art):
+                parsed_json["repealing_source_article"] = None
+            else:
+                parsed_json["repealing_source_article"] = clean_art
+
+    # Register target article as analyzed with LLM so heuristic candidates are cleared
+    analyzed_llm = set(task_data.get("analyzed_articles_llm", []))
+    analyzed_llm.add(data.target_article)
+    task_data["analyzed_articles_llm"] = list(analyzed_llm)
 
     # Update article, version, and linked laws with LLM verification info
     target_num = data.target_article.replace("Art.", "").strip()
@@ -720,7 +765,7 @@ async def verify_abrogation_llm(data: AbrogationVerifySchema, session: Session =
         a_art = str(art.get("article", "")).strip()
         if art.get("id") == data.law_id or a_art == data.target_article or a_num == target_num or data.target_article in a_art:
             art["identification_method"] = "OLLAMA_LLM_VERIFIED"
-            art["identification_label"] = f"Verificato con LLM Ollama ({selected_model})"
+            art["identification_label"] = f"Verificato con AI Engine ({selected_model})"
             art["llm_verification"] = parsed_json
 
     for ver in task_data.get("article_versions", []):
@@ -728,18 +773,18 @@ async def verify_abrogation_llm(data: AbrogationVerifySchema, session: Session =
         v_src_art = str(ver.get("source_article", ""))
         if v_art_id == data.law_id or data.target_article in v_src_art or (target_num and target_num in v_src_art):
             ver["identification_method"] = "OLLAMA_LLM_VERIFIED"
-            ver["identification_label"] = f"Verificato con LLM Ollama ({selected_model})"
+            ver["identification_label"] = f"Verificato con AI Engine ({selected_model})"
             ver["llm_verification"] = parsed_json
 
     for law in task_data.get("linked_laws", []):
         if law.get("id") == data.law_id or law.get("task_id") == data.law_id:
             law["identification_method"] = "OLLAMA_LLM_VERIFIED"
-            law["identification_label"] = f"Verificato con LLM Ollama ({selected_model})"
+            law["identification_label"] = f"Verificato con AI Engine ({selected_model})"
             law["llm_verification"] = parsed_json
             for ver in law.get("target_versions", []):
                 if ver.get("article") == data.target_article:
                     ver["identification_method"] = "OLLAMA_LLM_VERIFIED"
-                    ver["identification_label"] = f"Verificato con LLM Ollama ({selected_model})"
+                    ver["identification_label"] = f"Verificato con AI Engine ({selected_model})"
                     ver["llm_verification"] = parsed_json
 
     task.result_data = json.dumps(task_data, ensure_ascii=False)
@@ -800,7 +845,7 @@ async def extract_references_llm(data: NormativeReferencesExtractSchema, session
         ollama_url=ollama_url,
         model=selected_model,
         prompt=f"Testo Normativo da analizzare:\n\"{text_to_analyze[:3500]}\"",
-        system_prompt=system_prompt or "Sei un assistente per l'estrazione di rinvii normativi. Restituisci JSON."
+        system_prompt=system_prompt or None
     )
 
     if res.get("status") != "success":
@@ -834,11 +879,582 @@ async def extract_references_llm(data: NormativeReferencesExtractSchema, session
         "raw_response": raw_resp
     }
 
+import time
+
+def _process_llm_relations_background(task_id: str, target_article: str, text_to_analyze: str, selected_model: str, ollama_url: str, system_prompt: str):
+    try:
+        import asyncio
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        
+        res = None
+        try:
+            res = loop.run_until_complete(asyncio.wait_for(
+                OllamaService.generate_chat(
+                    ollama_url=ollama_url,
+                    model=selected_model,
+                    prompt=f"Testo Disposizione Normativa da analizzare:\n\"{text_to_analyze[:3500]}\"",
+                    system_prompt=system_prompt
+                ),
+                timeout=180.0
+            ))
+        except Exception as ex:
+            res = {"status": "error", "message": f"Timeout 180s per {target_article}: {ex}"}
+        
+        from db.database import engine
+        from db.models import LocalTask
+        from sqlmodel import Session, select
+        with Session(engine) as session:
+            task = session.exec(select(LocalTask).where(LocalTask.id == task_id)).first()
+            if not task or not task.result_data:
+                return
+            
+            task_data = json.loads(task.result_data) if isinstance(task.result_data, str) else task.result_data
+            active_jobs = task_data.setdefault("active_llm_jobs", {})
+            
+            if res.get("status") == "success":
+                raw_resp = res.get("response", "")
+                parsed_json = {}
+                try:
+                    m_json = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw_resp, re.DOTALL)
+                    if m_json:
+                        parsed_json = json.loads(m_json.group(1))
+                    else:
+                        parsed_json = json.loads(raw_resp)
+                except Exception:
+                    parsed_json = {"relations": [], "raw": raw_resp}
+                
+                extracted_rels = parsed_json.get("relations", [])
+
+                # 1. Registra l'articolo tra quelli analizzati con LLM
+                analyzed_llm = set(task_data.get("analyzed_articles_llm", []))
+                analyzed_llm.add(target_article)
+                task_data["analyzed_articles_llm"] = list(analyzed_llm)
+
+                # 2. Estrazione riferimenti alla legge ed articolo abrogante
+                m_law = re.search(r"dalla\s+(l\.\s*\d+[\w\s\.\,]*n\.\s*\d+)", text_to_analyze or "", re.IGNORECASE)
+                m_art_target = re.search(r"(?:art\.\s*|articolo\s+)(\d+[\w\-]*)", text_to_analyze or "", re.IGNORECASE)
+                law_info = m_law.group(1) if m_law else None
+                art_target_info = f"Art. {m_art_target.group(1)}" if m_art_target and f"Art. {m_art_target.group(1)}" != target_article else None
+
+                law_target_full = ""
+                if art_target_info and law_info:
+                    law_target_full = f"{art_target_info}, {law_info}"
+                elif law_info:
+                    law_target_full = law_info
+                elif art_target_info:
+                    law_target_full = art_target_info
+                else:
+                    law_target_full = "Legge Abrogante"
+
+                # 3. Se l'articolo e' abrogato nel testo o ha relazioni AMENDMENT/ABROGATION specifiche
+                repeal_rels = [
+                    r for r in extracted_rels 
+                    if r.get("family") == "AMENDMENT" or "REPEAL" in str(r.get("type", "")).upper()
+                ]
+                text_upper = (text_to_analyze or "").upper()
+                is_abstract_principle = "NON SONO ABROGATE" in text_upper or "ABROGAZIONE NON HA EFFETTO" in text_upper or "LEGGI ANTERIORI" in text_upper
+                
+                valid_repeal_rels = []
+                for r in repeal_rels:
+                    raw_t = str(r.get("target", {}).get("raw_text") or r.get("target_article") or "").lower()
+                    if not any(gen in raw_t for gen in ["leggi anteriori", "leggi precedenti", "leggi posteriori", "norme generali", "altre leggi"]):
+                        valid_repeal_rels.append(r)
+
+                is_repealed_text = ("ABROGATO" in text_upper or len(valid_repeal_rels) > 0) and not is_abstract_principle
+
+                abrogation_info = {
+                    "detected": False,
+                    "already_existed": False,
+                    "repealing_law": law_target_full,
+                    "enriched_article": False,
+                    "message": ""
+                }
+
+                if is_repealed_text:
+                    abrogation_info["detected"] = True
+                    articles_list = task_data.get("articles", [])
+                    for art in articles_list:
+                        if art.get("article") == target_article or art.get("id") == target_article:
+                            art["status"] = "REPEALED"
+                            art["is_repealed"] = True
+                            if law_target_full and law_target_full != "Legge Abrogante":
+                                art["repealed_by"] = law_target_full
+                                art["repealing_law"] = law_target_full
+                                art["repealing_article"] = art_target_info
+
+                    # Sincronizza ed arricchisci nella lista linked_laws (Tab Leggi Abroganti)
+                    linked_laws = task_data.setdefault("linked_laws", [])
+                    law_title_match = law_info or law_target_full
+                    existing_law = None
+                    for l in linked_laws:
+                        if law_title_match and (law_title_match.upper() in str(l.get("title", "")).upper() or str(l.get("title", "")).upper() in law_title_match.upper()):
+                            existing_law = l
+                            break
+
+                    if existing_law:
+                        abrogation_info["already_existed"] = True
+                        target_arts = existing_law.setdefault("target_articles", [])
+                        if target_article not in target_arts:
+                            target_arts.append(target_article)
+                            abrogation_info["enriched_article"] = True
+                            abrogation_info["message"] = f"📌 L'abrogazione era già presente nella scheda Leggi Abroganti per '{existing_law.get('title')}' ed è stata arricchita con il collegamento a {target_article}."
+                        else:
+                            abrogation_info["message"] = f"📌 L'articolo {target_article} era già registrato e collegato alla legge abrogante '{existing_law.get('title')}' nella scheda Leggi Abroganti."
+                    else:
+                        abrogation_info["already_existed"] = False
+                        new_law = {
+                            "id": f"law-{target_article.lower().replace(' ', '')}-repeal",
+                            "title": law_target_full if law_target_full != "Legge Abrogante" else "Legge Abrogante Speciale",
+                            "link_type": "ABROGATION",
+                            "reason": f"Abrogazione di {target_article}",
+                            "target_article": target_article,
+                            "target_articles": [target_article],
+                            "source_law_article": art_target_info
+                        }
+                        linked_laws.append(new_law)
+                        abrogation_info["message"] = f"⚡ Nuova abrogazione identificata! L'articolo {target_article} è stato contrassegnato come ABROGATO e registrato nella scheda Leggi Abroganti ({new_law['title']})."
+
+                # Rimuovi le stime euristiche generiche per questo articolo
+                task_data["normative_relations"] = [
+                    r for r in task_data.get("normative_relations", [])
+                    if r.get("source_article") != target_article
+                ]
+
+                # Tag all extracted relations and mark repeal ones as transferred to Leggi Abroganti
+                for rel in extracted_rels:
+                    rel["source_article"] = target_article
+                    rel["identification_method"] = "OLLAMA_LLM_EXTRACTED"
+                    rel["identification_label"] = f"Estratto con Ollama ({selected_model})"
+                    
+                    if rel.get("family") == "AMENDMENT" or "REPEAL" in str(rel.get("type", "")).upper():
+                        rel["is_abrogated_transfer"] = True
+                        rel["transfer_note"] = f"Abrogazione trasferita e registrata nella scheda Leggi Abroganti ({law_target_full})."
+
+                    target_obj = rel.get("target") if isinstance(rel.get("target"), dict) else {}
+                    provision_obj = target_obj.get("provision") if isinstance(target_obj.get("provision"), dict) else {}
+                    if not provision_obj.get("article"):
+                        ev_str = rel.get("source_evidence") if isinstance(rel.get("source_evidence"), str) else ""
+                        evidence_text = ev_str + " " + str(text_to_analyze or "")
+                        m_art = re.search(r"(?:dall['’]|della\s+|del\s+|all['’]|all\s+)?(?:art\.\s*|articolo\s+)(\d+[\w\-]*)", evidence_text, re.IGNORECASE)
+                        if m_art:
+                            found_target = f"Art. {m_art.group(1)}"
+                            if found_target != target_article:
+                                if not isinstance(rel.get("target"), dict):
+                                    rel["target"] = {}
+                                rel["target"]["provision"] = {"article": found_target}
+                                rel["target"]["raw_text"] = f"Rinvio a {found_target}"
+                    
+                    task_data["normative_relations"].append(rel)
+            
+                # Deduplica rigorosamente l'array normative_relations
+                unique_norm_rels = []
+                seen_rel_keys = set()
+                for r in task_data.get("normative_relations", []):
+                    r_src = str(r.get("source_article", "")).strip().lower()
+                    r_fam = str(r.get("family", "")).strip().upper()
+                    r_target = str(r.get("target", {}).get("provision", {}).get("article") or r.get("target_article") or r.get("target", {}).get("raw_text") or "").strip().lower()
+                    m_num = re.search(r"\b\d+[\w\-]*\b", r_target)
+                    num_k = m_num.group(0) if m_num else r_target
+                    rk = f"{r_src}|{r_fam}|{num_k}"
+                    if rk not in seen_rel_keys:
+                        seen_rel_keys.add(rk)
+                        unique_norm_rels.append(r)
+                task_data["normative_relations"] = unique_norm_rels
+                task_data["normative_references"] = unique_norm_rels
+
+                active_jobs[target_article] = {
+                    "status": "COMPLETED",
+                    "model": selected_model,
+                    "completed_at": time.time(),
+                    "relations": extracted_rels,
+                    "abrogation_info": abrogation_info,
+                    "raw_response": raw_resp
+                }
+            else:
+                active_jobs[target_article] = {
+                    "status": "ERROR",
+                    "model": selected_model,
+                    "error": res.get("message", "Errore durante l'elaborazione LLM")
+                }
+            
+            task.result_data = json.dumps(task_data, ensure_ascii=False)
+            session.add(task)
+            session.commit()
+    except Exception as exc:
+        print(f"Background LLM extraction error for {target_article}: {exc}")
+
+
+def _process_bulk_llm_relations_background(task_id: str, target_art_list: list, selected_model: str, ollama_url: str, system_prompt: str):
+    try:
+        import asyncio
+        from db.database import engine
+        from db.models import LocalTask
+        from sqlmodel import Session, select
+        from datetime import datetime, timezone
+
+        CANCELLED_LLM_TASKS.discard(str(task_id))
+
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+
+        total_count = len(target_art_list)
+        if total_count == 0:
+            return
+
+        with Session(engine) as session:
+            task = session.exec(select(LocalTask).where(LocalTask.id == task_id)).first()
+            if not task or not task.result_data:
+                return
+            task_data = json.loads(task.result_data) if isinstance(task.result_data, str) else task.result_data
+            # Robust mapping for article texts
+            articles_map = {}
+            for a in task_data.get("articles", []):
+                art_val = a.get("text") or a.get("content") or a.get("body") or ""
+                if a.get("article"):
+                    articles_map[str(a.get("article")).strip().lower()] = art_val
+                if a.get("id"):
+                    articles_map[str(a.get("id")).strip().lower()] = art_val
+                if a.get("numero"):
+                    articles_map[f"art. {a.get('numero')}".lower()] = art_val
+
+            active_jobs = task_data.setdefault("active_llm_jobs", {})
+            active_jobs["bulk"] = {
+                "status": "IN_PROGRESS",
+                "model": selected_model,
+                "current": 0,
+                "total": total_count,
+                "started_at": time.time()
+            }
+
+            now_str = datetime.now().strftime('%H:%M:%S')
+            start_log = f"[{now_str}] 🤖 Avvio estrazione batch AI Engine ({selected_model}) su {total_count} articoli...\n"
+            task.logs = (task.logs or "") + start_log
+            task.result_data = json.dumps(task_data, ensure_ascii=False)
+            task.updated_at = datetime.now(timezone.utc).isoformat()
+            session.add(task)
+            session.commit()
+
+        for idx, art_name in enumerate(target_art_list, 1):
+            if str(task_id) in CANCELLED_LLM_TASKS:
+                print(f"Bulk LLM background loop cancelled for task {task_id}")
+                break
+
+            with Session(engine) as session:
+                task = session.exec(select(LocalTask).where(LocalTask.id == task_id)).first()
+                if not task or not task.result_data:
+                    break
+                t_data = json.loads(task.result_data) if isinstance(task.result_data, str) else task.result_data
+                b_job = t_data.get("active_llm_jobs", {}).get("bulk", {})
+                if b_job.get("status") == "STOPPED":
+                    print(f"Bulk LLM background loop stopped by user for task {task_id}")
+                    break
+
+            # Robust text retrieval
+            art_text = articles_map.get(str(art_name).strip().lower(), "")
+            if not art_text:
+                for a in task_data.get("articles", []):
+                    a_art = str(a.get("article", "")).lower()
+                    a_num = str(a.get("numero", "")).lower()
+                    t_target = str(art_name).lower()
+                    if t_target in a_art or a_art in t_target or (a_num and a_num in t_target):
+                        art_text = a.get("text") or a.get("content") or ""
+                        break
+            if not art_text:
+                art_text = f"Disposizione normativa {art_name}"
+
+            now_str = datetime.now().strftime('%H:%M:%S')
+            art_log = f"[{now_str}] 🤖 AI Engine ({selected_model}): Analisi rinvii per {art_name} ({idx}/{total_count})...\n"
+            with Session(engine) as session:
+                task = session.exec(select(LocalTask).where(LocalTask.id == task_id)).first()
+                if task and task.result_data:
+                    t_data = json.loads(task.result_data) if isinstance(task.result_data, str) else task.result_data
+                    a_jobs = t_data.setdefault("active_llm_jobs", {})
+                    a_jobs["bulk"] = {
+                        "status": "IN_PROGRESS",
+                        "model": selected_model,
+                        "current": idx,
+                        "total": total_count,
+                        "current_article": art_name,
+                        "started_at": a_jobs.get("bulk", {}).get("started_at", time.time()),
+                        "last_updated_at": time.time()
+                    }
+                    task.logs = (task.logs or "") + art_log
+                    task.result_data = json.dumps(t_data, ensure_ascii=False)
+                    task.updated_at = datetime.now(timezone.utc).isoformat()
+                    session.add(task)
+                    session.commit()
+
+            full_txt = f"{art_name}: {art_text}"
+            res = None
+            try:
+                res = loop.run_until_complete(asyncio.wait_for(
+                    OllamaService.generate_chat(
+                        ollama_url=ollama_url,
+                        model=selected_model,
+                        prompt=f"Testo Disposizione Normativa da analizzare:\n\"{full_txt[:3500]}\"",
+                        system_prompt=system_prompt
+                    ),
+                    timeout=45.0
+                ))
+            except Exception as ex:
+                now_str = datetime.now().strftime('%H:%M:%S')
+                err_msg = "Timeout 45s raggiunto" if isinstance(ex, asyncio.TimeoutError) else str(ex)
+                timeout_log = f"[{now_str}] ⚠️ {err_msg} per {art_name}. Stato contrassegnato come STALE. Passaggio al successivo...\n"
+                with Session(engine) as session:
+                    task = session.exec(select(LocalTask).where(LocalTask.id == task_id)).first()
+                    if task and task.result_data:
+                        t_data = json.loads(task.result_data) if isinstance(task.result_data, str) else task.result_data
+                        a_jobs = t_data.setdefault("active_llm_jobs", {})
+                        a_jobs["bulk"] = {
+                            "status": "STALE",
+                            "model": selected_model,
+                            "current": idx,
+                            "total": total_count,
+                            "stale_article": art_name,
+                            "last_updated_at": time.time()
+                        }
+                        task.logs = (task.logs or "") + timeout_log
+                        task.result_data = json.dumps(t_data, ensure_ascii=False)
+                        task.updated_at = datetime.now(timezone.utc).isoformat()
+                        session.add(task)
+                        session.commit()
+                continue
+
+            with Session(engine) as session:
+                task = session.exec(select(LocalTask).where(LocalTask.id == task_id)).first()
+                if not task or not task.result_data:
+                    continue
+                task_data = json.loads(task.result_data) if isinstance(task.result_data, str) else task.result_data
+
+                if res.get("status") == "success":
+                    raw_resp = res.get("response", "")
+                    parsed_json = {}
+                    try:
+                        m_json = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw_resp, re.DOTALL)
+                        if m_json:
+                            parsed_json = json.loads(m_json.group(1))
+                        else:
+                            parsed_json = json.loads(raw_resp)
+                    except Exception:
+                        parsed_json = {"relations": [], "raw": raw_resp}
+
+                    extracted_rels = parsed_json.get("relations", [])
+                    existing_rels = task_data.get("normative_relations", [])
+                    llm_articles = set(task_data.get("llm_analyzed_articles", []))
+                    llm_articles.add(art_name)
+                    task_data["llm_analyzed_articles"] = list(llm_articles)
+
+                    updated_rels = [r for r in existing_rels if r.get("source_article") != art_name]
+                    if extracted_rels:
+                        for rel in extracted_rels:
+                            rel["source_article"] = art_name
+                            rel["identification_method"] = "OLLAMA_LLM_AUTO"
+                            rel["identification_label"] = f"Estratto con AI Engine ({selected_model})"
+                            
+                            ev_lower = str(rel.get("source_evidence", "")).lower()
+                            exp_lower = str(rel.get("explanation", "")).lower()
+                            if "avvertenza" in ev_lower or "testo delle note" in ev_lower or "note all" in ev_lower or "avvertenza" in exp_lower:
+                                rel["family"] = "DOCUMENTARY"
+                                rel["type"] = "EDITORIAL_NOTE"
+                                rel["is_normative"] = False
+                                rel["identification_label"] = f"Avvertenza Editoriale ({selected_model})"
+                                if not rel.get("explanation"):
+                                    rel["explanation"] = "Riferimento contenuto in avvertenza o nota editoriale (privo di effetti normativi sulla disposizione)."
+
+                            updated_rels.append(rel)
+                    else:
+                        art_existing = [r for r in existing_rels if r.get("source_article") == art_name]
+                        if art_existing:
+                            for rel in art_existing:
+                                rel["is_unconfirmed_by_llm"] = True
+                                rel["unconfirmed_note"] = f"L'AI non ha confermato rinvii con il modello {selected_model}. Puoi rianalizzarlo selezionando un altro modello."
+                                rel["identification_method"] = "OLLAMA_LLM_EMPTY"
+                                rel["identification_label"] = f"Nessun Riferimento Trovato ({selected_model})"
+                                updated_rels.append(rel)
+                        else:
+                            updated_rels.append({
+                                "source_article": art_name,
+                                "family": "REFERENCE",
+                                "type": "NO_RELATIONS_FOUND",
+                                "object_kind": "EMPTY_AI_RESULT",
+                                "source_evidence": f"Analisi AI completata ({selected_model})",
+                                "target": {
+                                    "raw_text": f"Nessun rinvio confermato dall'AI ({selected_model})",
+                                    "provision": {"article": None}
+                                },
+                                "identification_method": "OLLAMA_LLM_EMPTY",
+                                "identification_label": f"Nessun Riferimento Trovato ({selected_model})",
+                                "explanation": f"L'AI non ha trovato riferimenti normativi per {art_name} con il modello {selected_model}. Puoi rianalizzarlo selezionando un altro modello."
+                            })
+
+                    task_data["normative_relations"] = updated_rels
+                    task.result_data = json.dumps(task_data, ensure_ascii=False)
+                    session.add(task)
+                    session.commit()
+
+        now_str = datetime.now().strftime('%H:%M:%S')
+        final_log = f"[{now_str}] ✅ Estrazione relazioni con AI Engine ({selected_model}) completata per tutti i {total_count} articoli!\n"
+        with Session(engine) as session:
+            task = session.exec(select(LocalTask).where(LocalTask.id == task_id)).first()
+            if task and task.result_data:
+                t_data = json.loads(task.result_data) if isinstance(task.result_data, str) else task.result_data
+                a_jobs = t_data.setdefault("active_llm_jobs", {})
+                a_jobs["bulk"] = {
+                    "status": "COMPLETED",
+                    "model": selected_model,
+                    "completed_at": time.time()
+                }
+                task.logs = (task.logs or "") + final_log
+                task.result_data = json.dumps(t_data, ensure_ascii=False)
+                task.updated_at = datetime.now(timezone.utc).isoformat()
+                session.add(task)
+                session.commit()
+
+    except Exception as e:
+        print(f"Bulk LLM relations background exception: {e}")
+
+
+CANCELLED_LLM_TASKS: set = set()
+
+@api_router.post("/stop-llm-jobs")
+def stop_llm_jobs(data: Dict[str, Any], session: Session = Depends(get_session)):
+    task_id = data.get("task_id")
+    if task_id:
+        CANCELLED_LLM_TASKS.add(str(task_id))
+
+    task_repo = TaskRepository(session)
+    task = task_repo.get_by_id(task_id)
+    if task and task.result_data:
+        task_data = json.loads(task.result_data) if isinstance(task.result_data, str) else task.result_data
+        active_jobs = task_data.setdefault("active_llm_jobs", {})
+        active_jobs["bulk"] = {"status": "STOPPED", "stopped_at": time.time()}
+        for k in list(active_jobs.keys()):
+            if isinstance(active_jobs[k], dict):
+                active_jobs[k]["status"] = "STOPPED"
+        task_data["active_llm_jobs"] = active_jobs
+        now_str = datetime.now().strftime('%H:%M:%S')
+        task.logs = (task.logs or "") + f"[{now_str}] ⏹️ Analisi LLM interrotta dall'utente.\n"
+        task.status = "COMPLETED"
+        task.updated_at = datetime.now(timezone.utc).isoformat()
+        task.result_data = json.dumps(task_data, ensure_ascii=False)
+        task_repo.save(task)
+    return {"status": "stopped"}
+
+
+@api_router.post("/delete-normative-relation")
+def delete_normative_relation(data: Dict[str, Any], session: Session = Depends(get_session)):
+    task_id = data.get("task_id")
+    source_article = data.get("source_article")
+    target_raw = data.get("target_raw")
+    
+    task_repo = TaskRepository(session)
+    task = task_repo.get_by_id(task_id)
+    if not task or not task.result_data:
+        raise HTTPException(status_code=404, detail="Task non trovato.")
+    
+    task_data = json.loads(task.result_data) if isinstance(task.result_data, str) else task.result_data
+    rels = task_data.get("normative_relations", [])
+    
+    new_rels = []
+    for r in rels:
+        r_src = r.get("source_article")
+        r_tgt = r.get("target", {}).get("raw_text") or r.get("target_article") or r.get("target", {}).get("provision", {}).get("article")
+        if r_src == source_article and (r_tgt == target_raw or data.get("delete_all_for_source")):
+            continue
+        new_rels.append(r)
+        
+    task_data["normative_relations"] = new_rels
+    
+    # Clear REPEALED status if all repeal relations for source_article were deleted
+    if source_article:
+        art_repeal_rels = [r for r in new_rels if r.get("source_article") == source_article and (r.get("family") == "AMENDMENT" or "REPEAL" in str(r.get("type", "")).upper())]
+        if not art_repeal_rels:
+            for a in task_data.get("articles", []):
+                if a.get("article") == source_article or a.get("id") == source_article:
+                    if a.get("status") == "REPEALED":
+                        a["status"] = "VIGENTE"
+                        a["is_repealed"] = False
+                        a.pop("repealed_by", None)
+                        a.pop("repealing_law", None)
+                        
+    task.result_data = json.dumps(task_data, ensure_ascii=False)
+    task_repo.save(task)
+    return {"status": "success", "remaining_relations": len(new_rels)}
+
+
+@api_router.post("/add-normative-relation")
+def add_normative_relation(data: Dict[str, Any], session: Session = Depends(get_session)):
+    task_id = data.get("task_id")
+    source_article = data.get("source_article")
+    target_text = data.get("target_text")
+    family = data.get("family", "REFERENCE")
+    evidence = data.get("evidence", "")
+    
+    task_repo = TaskRepository(session)
+    task = task_repo.get_by_id(task_id)
+    if not task or not task.result_data:
+        raise HTTPException(status_code=404, detail="Task non trovato.")
+        
+    task_data = json.loads(task.result_data) if isinstance(task.result_data, str) else task.result_data
+    rels = task_data.setdefault("normative_relations", [])
+    
+    new_rel = {
+        "source_article": source_article,
+        "family": family,
+        "type": "MANUAL",
+        "object_kind": "REFERENCE",
+        "source_evidence": evidence or target_text,
+        "target": {
+            "raw_text": target_text,
+            "provision": {"article": target_text if "art" in target_text.lower() else None}
+        },
+        "identification_method": "USER_MANUAL",
+        "identification_label": "Aggiunto Manualmente dall'Utente",
+        "confidence_score": 100
+    }
+    rels.append(new_rel)
+    task.result_data = json.dumps(task_data, ensure_ascii=False)
+    task_repo.save(task)
+    return {"status": "success", "relation": new_rel}
+
+
+@api_router.get("/task-article-llm-status")
+def get_task_article_llm_status(
+    task_id: str = Query(...),
+    target_article: str = Query(...),
+    session: Session = Depends(get_session)
+):
+    task_repo = TaskRepository(session)
+    task = task_repo.get_by_id(task_id)
+    if not task or not task.result_data:
+        return {"status": "IDLE"}
+    
+    task_data = json.loads(task.result_data) if isinstance(task.result_data, str) else task.result_data
+    active_jobs = task_data.get("active_llm_jobs", {})
+    job = active_jobs.get(target_article)
+    if not job:
+        return {"status": "IDLE"}
+    
+    if job.get("status") == "IN_PROGRESS":
+        elapsed = round(time.time() - job.get("started_at", time.time()), 1)
+        return {
+            "status": "IN_PROGRESS",
+            "model": job.get("model"),
+            "elapsed": elapsed,
+            "started_at": job.get("started_at")
+        }
+    
+    return job
+
 @api_router.post("/extract-normative-relations-llm")
-async def extract_normative_relations_llm(data: NormativeReferencesExtractSchema, session: Session = Depends(get_session)):
+async def extract_normative_relations_llm(
+    data: NormativeReferencesExtractSchema,
+    session: Session = Depends(get_session)
+):
     """
-    Estrazione formale con la tassonomia a 5 famiglie (REFERENCE, APPLICATION, PRECEDENCE, CONDITION, AMENDMENT)
-    usando il prompt ufficiale normative-relation-extraction-v1.yaml
+    Estrazione formale con la tassonomia a 5 famiglie usando il prompt ufficiale normative-relation-extraction-v1.yaml
+    Supporta esecuzione in batch e filtraggio per soli rinvii regex/non verificati.
     """
     settings_repo = SettingsRepository(session)
     s = settings_repo.get()
@@ -852,7 +1468,15 @@ async def extract_normative_relations_llm(data: NormativeReferencesExtractSchema
     if not models:
         raise HTTPException(status_code=400, detail="Nessun modello Ollama disponibile.")
 
-    selected_model = data.model or models[0]
+    default_model = getattr(s, "default_ollama_model", None) or (models[0] if models else "llama3.1:latest")
+    selected_model = data.model or (default_model if default_model in models else models[0])
+
+    task_repo = TaskRepository(session)
+    task = task_repo.get_by_id(data.task_id)
+    if not task or not task.result_data:
+        raise HTTPException(status_code=404, detail="Task non trovato.")
+
+    task_data = json.loads(task.result_data) if isinstance(task.result_data, str) else task.result_data
 
     # Load official YAML prompt v1
     prompt_yaml_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "civitas_engine", "init", "prompts", "normative-relation-extraction-v1.yaml"))
@@ -863,58 +1487,80 @@ async def extract_normative_relations_llm(data: NormativeReferencesExtractSchema
             pdata = yaml.safe_load(f)
             system_prompt = pdata.get("system_prompt", "")
 
-    task_repo = TaskRepository(session)
-    task = task_repo.get_by_id(data.task_id)
-    if not task or not task.result_data:
-        raise HTTPException(status_code=404, detail="Task non trovato.")
+    if data.target_article:
+        active_jobs = task_data.setdefault("active_llm_jobs", {})
+        existing_job = active_jobs.get(data.target_article, {})
+        if existing_job.get("status") == "IN_PROGRESS":
+            elapsed = round(time.time() - existing_job.get("started_at", time.time()), 1)
+            if elapsed < 180:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Un'analisi con il modello '{existing_job.get('model')}' è già in corso per l'articolo {data.target_article} ({elapsed}s trascorsi)."
+                )
 
-    task_data = json.loads(task.result_data) if isinstance(task.result_data, str) else task.result_data
-
-    text_to_analyze = data.text_to_analyze or ""
-    if not text_to_analyze:
-        for art in task_data.get("articles", []):
-            if data.target_article and (data.target_article in str(art.get("article", "")) or data.target_article in str(art.get("numero", ""))):
-                text_to_analyze += f"\n{art.get('article')}: {art.get('text')}"
+        text_to_analyze = data.text_to_analyze or ""
         if not text_to_analyze:
-            for art in task_data.get("articles", [])[:5]:
-                text_to_analyze += f"\n{art.get('article')}: {art.get('text')}"
+            for art in task_data.get("articles", []):
+                if data.target_article and (data.target_article in str(art.get("article", "")) or data.target_article in str(art.get("numero", ""))):
+                    text_to_analyze += f"\n{art.get('article')}: {art.get('text')}"
 
-    res = await OllamaService.generate_chat(
-        ollama_url=ollama_url,
-        model=selected_model,
-        prompt=f"Testo Disposizione Normativa da analizzare:\n\"{text_to_analyze[:3500]}\"",
-        system_prompt=system_prompt
+        active_jobs[data.target_article] = {
+            "status": "IN_PROGRESS",
+            "model": selected_model,
+            "started_at": time.time()
+        }
+        task.result_data = json.dumps(task_data, ensure_ascii=False)
+        task_repo.save(task)
+
+        import threading
+        t = threading.Thread(
+            target=_process_llm_relations_background,
+            args=(data.task_id, data.target_article, text_to_analyze, selected_model, ollama_url, system_prompt),
+            daemon=True
+        )
+        t.start()
+        return {"status": "job_started", "article": data.target_article, "model": selected_model}
+
+    # Bulk execution: Filter target articles according to only_regex mode
+    all_rels = task_data.get("normative_relations", [])
+    # Bulk execution: Collect all candidate articles (with heuristic references, candidate scores >= 0.5, or detected relations)
+    cand_arts = set()
+    for r in (task_data.get("normative_relations", []) or []) + (task_data.get("normative_references", []) or []):
+        if isinstance(r, dict) and r.get("source_article"):
+            cand_arts.add(r.get("source_article"))
+    for a in (task_data.get("articles", []) or []):
+        if isinstance(a, dict) and (a.get("candidate_score", 0.0) >= 0.5 or a.get("has_candidates") or a.get("article") in cand_arts):
+            if a.get("article"):
+                cand_arts.add(a.get("article"))
+
+    target_art_list = [a.get("article") for a in task_data.get("articles", []) if a.get("article") in cand_arts]
+    if not target_art_list:
+        target_art_list = [a.get("article") for a in task_data.get("articles", [])]
+
+    # Resume capability: Skip articles already fully processed by Ollama unless force=True or all are processed
+    analyzed_llm = set(task_data.get("analyzed_articles_llm", []))
+    unprocessed_art_list = [art for art in target_art_list if art not in analyzed_llm]
+    if unprocessed_art_list:
+        target_art_list = unprocessed_art_list
+    else:
+        # All candidate articles were already analyzed previously: reset list to re-analyze all candidate articles
+        task_data["analyzed_articles_llm"] = []
+        task.result_data = json.dumps(task_data, ensure_ascii=False)
+        session.add(task)
+        session.commit()
+
+    import threading
+    t = threading.Thread(
+        target=_process_bulk_llm_relations_background,
+        args=(data.task_id, target_art_list, selected_model, ollama_url, system_prompt),
+        daemon=True
     )
-
-    if res.get("status") != "success":
-        raise HTTPException(status_code=500, detail=f"Errore LLM: {res.get('message')}")
-
-    raw_resp = res.get("response", "")
-    parsed_json = {}
-    try:
-        m_json = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw_resp, re.DOTALL)
-        if m_json:
-            parsed_json = json.loads(m_json.group(1))
-        else:
-            parsed_json = json.loads(raw_resp)
-    except Exception:
-        parsed_json = {"relations": [], "raw": raw_resp}
-
-    task_data.setdefault("normative_relations", [])
-    extracted_rels = parsed_json.get("relations", [])
-    for rel in extracted_rels:
-        rel["source_article"] = data.target_article
-        rel["identification_method"] = "OLLAMA_LLM_EXTRACTED"
-        rel["identification_label"] = f"Estratto con Ollama ({selected_model})"
-        task_data["normative_relations"].append(rel)
-
-    task.result_data = json.dumps(task_data, ensure_ascii=False)
-    task_repo.save(task)
+    t.start()
 
     return {
-        "status": "success",
+        "status": "bulk_job_started",
+        "articles_count": len(target_art_list),
+        "target_articles": target_art_list,
         "model": selected_model,
-        "relations": extracted_rels,
-        "raw_response": raw_resp
+        "mode": "regex_only" if data.only_regex else "all"
     }
-

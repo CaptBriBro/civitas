@@ -123,7 +123,7 @@ def get_task_range_and_info(task_id: str, task_title: str = "") -> tuple[int, in
     if "costituzione" in clean_id:
         return (1, 139, task_title or "Costituzione", "ACT-COSTITUZIONE")
     elif "preleggi" in clean_id:
-        return (1, 31, task_title or "Preleggi", "ACT-PRELEGGI")
+        return (1, 31, task_title or "Preleggi", "ACT-CODICE-CIVILE")
     
     return (1, 100, task_title or f"Atto {clean_id}", f"ACT-{clean_id.upper()}")
 
@@ -181,7 +181,7 @@ def generate_articles_for_task(task_id: str, server_url: Optional[str] = None) -
 
 class TaskRunnerService:
     @staticmethod
-    async def _update_task(task_id: str, status: str, progress: int, append_log: str, result_payload: Any = None):
+    async def _update_task(task_id: str, status: str, progress: int, append_log: str, result_payload: Any = None, replace_log: bool = False):
         with Session(engine) as session:
             task = session.exec(select(LocalTask).where(LocalTask.id == task_id)).first()
             if not task:
@@ -189,7 +189,10 @@ class TaskRunnerService:
             task.status = status
             task.progress = progress
             if append_log:
-                task.logs = (task.logs or "") + append_log
+                if replace_log:
+                    task.logs = append_log
+                else:
+                    task.logs = (task.logs or "") + append_log
             if result_payload is not None:
                 task.result_data = json.dumps(result_payload, ensure_ascii=False)
             task.updated_at = datetime.now(timezone.utc).isoformat()
@@ -258,10 +261,11 @@ class TaskRunnerService:
                     "task_id": task_id,
                     "parent_act_pub_id": parent_act_pub_id,
                     "articles_count": len(arts_so_far),
+                    "total_articles": total_expected,
                     "articles": arts_so_far,
                     "article_versions": vers_so_far,
                     "normative_changes": changes_so_far,
-                    "summary": f"Acquisizione in corso... {len(arts_so_far)} articoli estratti."
+                    "summary": f"Acquisizione in corso... {len(arts_so_far)} su {total_expected} articoli estratti."
                 }
                 db_file = os.path.join(os.path.dirname(__file__), "..", "civitas_client.db")
                 conn = None
@@ -325,6 +329,7 @@ class TaskRunnerService:
                 "task_id": task_id,
                 "parent_act_pub_id": parent_act_pub_id,
                 "articles_count": len(all_articles),
+                "total_articles": len(all_articles),
                 "completed_at": datetime.now().isoformat(),
                 "articles": all_articles,
                 "documents": documents,
@@ -334,93 +339,6 @@ class TaskRunnerService:
                 "linked_laws_audit": audit_check,
                 "summary": f"Scaricati e strutturati con successo tutti i {len(all_articles)} articoli ed estratti {len(all_versions)} versioni storiche ed {len(all_changes)} modifiche normative."
             }
-            # Post-download Candidate Processing: Ollama vs TaskProposal
-            try:
-                from services.ollama_service import OllamaService
-                from db.repositories import SettingsRepository
-
-                with Session(engine) as db_session:
-                    settings_repo = SettingsRepository(db_session)
-                    s = settings_repo.get()
-                    ollama_url = (s.ollama_url or "http://localhost:11434").rstrip("/")
-
-                ollama_status = await OllamaService.check_status(ollama_url)
-                candidate_arts = [a for a in all_articles if a.get("candidate_score", 0.0) >= 0.5 or a.get("has_candidates")]
-
-                if ollama_status.get("active") and ollama_status.get("models"):
-                    selected_model = ollama_status.get("models")[0]
-                    log_final += f"[{datetime.now().strftime('%H:%M:%S')}] 🤖 Ollama attivo ({selected_model}): Avvio estrazione relazioni su {len(candidate_arts)} articoli candidati...\n"
-                    
-                    # Process candidates with Ollama using official prompt
-                    prompt_yaml_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "civitas_engine", "init", "prompts", "normative-relation-extraction-v1.yaml"))
-                    system_prompt = ""
-                    if os.path.exists(prompt_yaml_path):
-                        import yaml
-                        with open(prompt_yaml_path, "r", encoding="utf-8") as f:
-                            system_prompt = yaml.safe_load(f).get("system_prompt", "")
-
-                    extracted_relations = []
-                    for cand_art in candidate_arts[:15]: # Process top candidate articles
-                        try:
-                            res_chat = await asyncio.wait_for(
-                                OllamaService.generate_chat(
-                                    ollama_url=ollama_url,
-                                    model=selected_model,
-                                    prompt=f"Testo Disposizione Normativa:\n\"{cand_art.get('article')}: {cand_art.get('text')[:3000]}\"",
-                                    system_prompt=system_prompt
-                                ),
-                                timeout=10.0
-                            )
-                            if res_chat.get("status") == "success":
-                                raw_r = res_chat.get("response", "")
-                                m_j = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw_r, re.DOTALL)
-                                p_j = json.loads(m_j.group(1)) if m_j else json.loads(raw_r)
-                                for rel in p_j.get("relations", []):
-                                    rel["source_article"] = cand_art.get("article")
-                                    rel["identification_method"] = "OLLAMA_LLM_AUTO"
-                                    rel["identification_label"] = f"Estratto automaticamente con Ollama ({selected_model})"
-                                    extracted_relations.append(rel)
-                        except Exception as e_oll:
-                            print(f"Ollama auto-extraction error for {cand_art.get('article')}: {e_oll}")
-
-                    final_payload["normative_relations"] = extracted_relations
-                    log_final += f"[{datetime.now().strftime('%H:%M:%S')}] ✅ Estratte {len(extracted_relations)} relazioni normativi via Ollama.\n"
-                else:
-                    # Collect candidate details and unresolved sources for proposal submission
-                    unresolved_sources = []
-                    for l in linked_laws:
-                        if not l.get("downloaded"):
-                            unresolved_sources.append({
-                                "law_id": l.get("id"),
-                                "title": l.get("title"),
-                                "urn": l.get("urn"),
-                                "resolution_status": "UNRESOLVED",
-                                "reason": "REFERENCED_BY_EXISTING_PROVISION"
-                            })
-
-                    proposal_payload = {
-                        "task_id": task_id,
-                        "title": f"Estrazione Relazioni Normative per {code_name}",
-                        "proposal_type": "NORMATIVE_RELATIONS_EXTRACTION",
-                        "candidate_articles_count": len(candidate_arts),
-                        "candidate_articles": [
-                            {
-                                "article": a.get("article"),
-                                "candidate_score": a.get("candidate_score", 0.0),
-                                "matched_keywords": a.get("matched_keywords", []),
-                                "matched_snippets": a.get("matched_snippets", [])
-                            }
-                            for a in candidate_arts
-                        ],
-                        "unresolved_sources": unresolved_sources,
-                        "created_at": datetime.now().isoformat()
-                    }
-                    final_payload["pending_proposal"] = proposal_payload
-                    log_final += f"[{datetime.now().strftime('%H:%M:%S')}] 🚀 Task Proposal generato con {len(candidate_arts)} candidati e {len(unresolved_sources)} fonti da risolvere.\n"
-
-            except Exception as post_err:
-                print(f"Post-download pipeline exception: {post_err}")
-
             await TaskRunnerService._update_task(task_id, "COMPLETED", 100, log_final, result_payload=final_payload)
             
             # Propagate links across all local non-submitted tasks in local DB

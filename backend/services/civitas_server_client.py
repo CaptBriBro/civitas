@@ -1,11 +1,18 @@
 import httpx
 from typing import Dict, Any, List, Optional
 
+def _get_base_url(server_url: str) -> str:
+    target = server_url.rstrip("/")
+    if not target.endswith("/api/v1"):
+        target = f"{target}/api/v1"
+    return target
+
 class CivitasServerClient:
     @staticmethod
     async def test_connection(server_url: str) -> Dict[str, Any]:
         target = server_url.rstrip("/")
-        urls_to_try = [f"{target}/health/live", f"{target}/openapi.json", target]
+        base_url = _get_base_url(server_url)
+        urls_to_try = [f"{base_url}/health/live", f"{target}/openapi.json", f"{base_url}/openapi.json", target]
         for url in urls_to_try:
             try:
                 async with httpx.AsyncClient(timeout=3.0) as client:
@@ -28,7 +35,7 @@ class CivitasServerClient:
 
     @staticmethod
     async def fetch_official_prompts(server_url: str) -> List[Dict[str, Any]]:
-        target = server_url.rstrip("/")
+        target = _get_base_url(server_url)
         endpoint = f"{target}/prompts"
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:
@@ -43,7 +50,7 @@ class CivitasServerClient:
 
     @staticmethod
     async def fetch_official_tasks(server_url: str) -> List[Dict[str, Any]]:
-        target = server_url.rstrip("/")
+        target = _get_base_url(server_url)
         endpoint = f"{target}/tasks"
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:
@@ -58,7 +65,7 @@ class CivitasServerClient:
 
     @staticmethod
     async def submit_proposal(server_url: str, token: str, proposal_data: Dict[str, Any]) -> Dict[str, Any]:
-        target = server_url.rstrip("/")
+        target = _get_base_url(server_url)
         effective_token = token if (token and token != "dev_token") else "dev-token-master"
         headers = {
             "Authorization": f"Bearer {effective_token}",
@@ -77,7 +84,7 @@ class CivitasServerClient:
     @staticmethod
     async def check_proposal_remote_status(server_url: str, proposal_id: Optional[str] = None, target_id: Optional[str] = None) -> Dict[str, Any]:
         """Check if proposal exists on civitas_backend and get its latest status."""
-        target = server_url.rstrip("/")
+        target = _get_base_url(server_url)
         try:
             async with httpx.AsyncClient(timeout=0.5) as client:
                 if proposal_id:
@@ -99,11 +106,10 @@ class CivitasServerClient:
 
         return {"exists": False, "reason": "NOT_FOUND"}
 
-
     @staticmethod
     async def fetch_user_profile(server_url: str, token: str) -> Optional[Dict[str, Any]]:
         """Fetch current user profile (username, email) using user_token."""
-        target = server_url.rstrip("/")
+        target = _get_base_url(server_url)
         headers = {"Authorization": f"Bearer {token}"}
         try:
             async with httpx.AsyncClient(timeout=4.0) as client:
@@ -113,5 +119,6 @@ class CivitasServerClient:
         except Exception:
             return None
         return None
+
 
 

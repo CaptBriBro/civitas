@@ -8,6 +8,7 @@ class LocalSettings(SQLModel, table=True):
     server_auth_token: Optional[str] = None
     target_civitas_url: str = Field(default="http://localhost:8030")
     ollama_url: str = Field(default="http://localhost:11434")
+    default_ollama_model: Optional[str] = Field(default="llama3.1:latest")
     user_identity: Optional[str] = None
     updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 

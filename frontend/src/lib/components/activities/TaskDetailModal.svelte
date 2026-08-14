@@ -5,6 +5,9 @@
 	import LinkedLawsTab from './LinkedLawsTab.svelte';
 	import IncomingLinksTab from './IncomingLinksTab.svelte';
 	import NormativeReferencesTab from './NormativeReferencesTab.svelte';
+	import ReportTab from './ReportTab.svelte';
+	import { settingsStore, API_BASE } from '$lib/stores/appState';
+	import { ollamaStatusStore } from '$lib/stores/ollamaStore';
 	import {
 		ArrowLeft,
 		X,
@@ -20,7 +23,10 @@
 		Search,
 		ChevronLeft,
 		ChevronRight,
-		Send
+		ChevronDown,
+		ChevronUp,
+		Send,
+		BarChart3
 	} from 'lucide-svelte';
 
 	let {
@@ -63,6 +69,53 @@
 		ondoublecheckllm,
 		formatNormativeText
 	} = $props();
+
+	let showLogsFooter = $state(false);
+
+	let taskResult = $derived((() => {
+		if (task?.result && typeof task.result === 'object') return task.result;
+		if (task?.result_data) {
+			try {
+				return typeof task.result_data === 'string' ? JSON.parse(task.result_data) : task.result_data;
+			} catch (e) {
+				return null;
+			}
+		}
+		return null;
+	})());
+	let totalReferencesCount = $derived(() => {
+		const refs = task?.result?.normative_references || [];
+		const rels = task?.result?.normative_relations || [];
+		const formalSourceArticles = new Set([
+			...refs.map((r: any) => r.source_article),
+			...rels.map((r: any) => r.source_article)
+		]);
+		const candidateCount = (modalArticles || []).filter(
+			(a: any) => a.candidate_score && a.candidate_score >= 0.50 && !formalSourceArticles.has(a.article)
+		).length;
+		return Math.max(refs.length, rels.length) + candidateCount;
+	});
+	async function triggerAiBatchExtraction() {
+		activeTab = 'normative_references';
+		try {
+			const prefModel =
+				$settingsStore?.default_ollama_model ||
+				$ollamaStatusStore?.models?.[0] ||
+				'llama3.1:latest';
+			await fetch(`${API_BASE}/extract-normative-relations-llm`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					task_id: task.id,
+					model: prefModel,
+					only_regex: false
+				})
+			});
+			if (onopendetail) onopendetail(task.id);
+		} catch (e) {
+			console.error('Error starting AI batch extraction:', e);
+		}
+	}
 </script>
 
 {#if show && task}
@@ -110,96 +163,15 @@
 					</div>
 				{/if}
 
-				<!-- Status & Progress Bar -->
-				<div class="bg-[#FAF6F0] p-4 rounded-xl border border-[#E7DFD5] space-y-3">
-					<div class="flex items-center justify-between">
-						<span class="text-xs font-semibold text-[#1C1917] flex items-center gap-1.5">
-							<Clock class="w-3.5 h-3.5 text-[#7A2222]" /> Stato Avanzamento:
-							{#if task.status === 'IN_PROGRESS'}
-								<RefreshCw class="w-3 h-3 animate-spin text-[#7A2222] ml-1" />
-							{/if}
-						</span>
-						{#if task.status === 'SUBMITTED'}
-							<Badge variant="green">SOTTOMESSO AL SERVER CIVITAS</Badge>
-						{:else if task.status === 'COMPLETED'}
-							<Badge variant="green">COMPLETATO LOCALE (100%)</Badge>
-						{:else if task.status === 'STALE'}
-							<Badge variant="amber">TASK BLOCCATO / INATTIVO ({task.progress}%)</Badge>
-						{:else if task.status === 'IN_PROGRESS'}
-							<Badge variant="amber">IN ESECUZIONE ({task.progress}%)</Badge>
-						{:else}
-							<Badge variant="amber">IN ATTESA (0%)</Badge>
-						{/if}
-					</div>
-
-					<!-- Progress Bar Graphic -->
-					<div class="w-full bg-[#E7DFD5] h-2.5 rounded-full overflow-hidden">
-						<div
-							class="bg-[#7A2222] h-full transition-all duration-300 rounded-full"
-							style="width: {task.progress}%;"
-						></div>
-					</div>
-
-					<!-- Modal Action Controls for Resumption / Restart -->
-					{#if task.status !== 'COMPLETED' && task.status !== 'SUBMITTED' && task.status !== 'APPROVED'}
-						{@const curId = task.id}
-						<div class="flex items-center gap-2 pt-2 border-t border-[#E7DFD5]">
-							{#if task.status === 'IN_PROGRESS' || runningId === curId}
-								<div class="flex items-center gap-2 py-1.5 px-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-semibold">
-									<RefreshCw class="w-3.5 h-3.5 animate-spin text-amber-700" />
-									<span>Acquisizione ed elaborazione in corso...</span>
-								</div>
-							{:else if task.status === 'STALE' || task.status === 'FAILED' || task.progress > 0}
-								<Button
-									variant="primary"
-									size="sm"
-									onclick={(e) => onexecute(curId, true, e)}
-									disabled={runningId === curId}
-								>
-									<Play class="w-3.5 h-3.5" />
-									{runningId === curId ? 'Avvio...' : `Riprendi da dove si è bloccato (${task.progress}%)`}
-								</Button>
-
-								<Button
-									variant="outline"
-									size="sm"
-									onclick={(e) => onrequestexecute(curId, false, e)}
-									disabled={runningId === curId}
-								>
-									<RefreshCw class="w-3.5 h-3.5 text-stone-600" />
-									Ricomincia da 0%
-								</Button>
-							{:else}
-								<Button
-									variant="primary"
-									size="sm"
-									onclick={(e) => onexecute(curId, false, e)}
-									disabled={runningId === curId}
-								>
-									<Play class="w-3.5 h-3.5" />
-									{runningId === curId ? 'In corso...' : 'Avvia Esecuzione'}
-								</Button>
-							{/if}
-						</div>
-					{/if}
-				</div>
-
-				<!-- Real-time Terminal Execution Logs -->
-				<div>
-					<h4 class="text-xs font-bold text-[#7A2222] font-display mb-2 flex items-center gap-1.5">
-						<Terminal class="w-3.5 h-3.5" /> Log di Esecuzione Task
-					</h4>
-					<div bind:this={logsContainer} onscroll={handleLogsScroll} class="bg-[#1C1917] text-emerald-400 p-3.5 rounded-xl font-mono text-[11px] leading-relaxed max-h-36 overflow-y-auto border border-stone-800">
-						{#if task.logs}
-							<pre class="whitespace-pre-wrap">{task.logs}</pre>
-						{:else}
-							<span class="text-stone-500 italic">Nessun log registrato. Clicca "Esegui Task" per avviare l'elaborazione.</span>
-						{/if}
-					</div>
-				</div>
-
-				<!-- Modal Sub-Tabs: Articles | Linked Laws | Versions | Changes -->
+				<!-- Modal Sub-Tabs: Report | Articles | References | Versions | Changes -->
 				<div class="flex items-center gap-2 border-b border-[#E7DFD5] pb-2 overflow-x-auto">
+					<button
+						onclick={() => (activeTab = 'report')}
+						class="px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shrink-0 {activeTab === 'report' ? 'bg-[#7A2222] text-white shadow-2xs' : 'bg-[#FAF6F0] text-[#57534E] hover:bg-[#F5EBE6]'}"
+					>
+						<BarChart3 class="w-3.5 h-3.5 text-amber-500" /> Report & Sintesi
+					</button>
+
 					<button
 						onclick={() => (activeTab = 'articles')}
 						class="px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shrink-0 {activeTab === 'articles' ? 'bg-[#7A2222] text-white shadow-2xs' : 'bg-[#FAF6F0] text-[#57534E] hover:bg-[#F5EBE6]'}"
@@ -208,27 +180,11 @@
 					</button>
 
 					<button
-						onclick={() => (activeTab = 'linked_laws')}
-						class="px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shrink-0 {activeTab === 'linked_laws' ? 'bg-[#7A2222] text-white shadow-2xs' : 'bg-rose-100/70 text-rose-900 border border-rose-300/80 hover:bg-rose-200/80'}"
-					>
-						<Link2 class="w-3.5 h-3.5 text-rose-800" /> Leggi Abroganti ({linkedLawsList.length})
-					</button>
-
-					<button
 						onclick={() => (activeTab = 'normative_references')}
 						class="px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shrink-0 {activeTab === 'normative_references' ? 'bg-[#7A2222] text-white shadow-2xs' : 'bg-sky-100/70 text-sky-900 border border-sky-300/80 hover:bg-sky-200/80'}"
 					>
-						<Sparkles class="w-3.5 h-3.5 text-sky-800" /> Rinvii Normativi & Citazioni ({(task.result?.normative_references || []).length})
+						<Sparkles class="w-3.5 h-3.5 text-sky-800" /> Rinvii & Relazioni Normative ({totalReferencesCount()})
 					</button>
-
-					{#if articleVersionsList.length > 0}
-						<button
-							onclick={() => (activeTab = 'versions')}
-							class="px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shrink-0 {activeTab === 'versions' ? 'bg-[#7A2222] text-white shadow-2xs' : 'bg-[#FAF6F0] text-[#57534E] hover:bg-[#F5EBE6]'}"
-						>
-							<FileText class="w-3.5 h-3.5" /> Versioni Storiche ({articleVersionsList.length})
-						</button>
-					{/if}
 
 					{#if normativeChangesList.length > 0}
 						<button
@@ -236,6 +192,15 @@
 							class="px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shrink-0 {activeTab === 'changes' ? 'bg-[#7A2222] text-white shadow-2xs' : 'bg-[#FAF6F0] text-[#57534E] hover:bg-[#F5EBE6]'}"
 						>
 							<Sparkles class="w-3.5 h-3.5" /> Modifiche Normative ({normativeChangesList.length})
+						</button>
+					{/if}
+
+					{#if linkedLawsList && linkedLawsList.length > 0}
+						<button
+							onclick={() => (activeTab = 'linked_laws')}
+							class="px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shrink-0 {activeTab === 'linked_laws' ? 'bg-[#7A2222] text-white shadow-2xs' : 'bg-amber-100/70 text-amber-950 border border-amber-300/80 hover:bg-amber-200/80'}"
+						>
+							<Link2 class="w-3.5 h-3.5 text-amber-800" /> Leggi & Riferimenti Connessi ({linkedLawsList.length})
 						</button>
 					{/if}
 
@@ -249,19 +214,25 @@
 					{/if}
 				</div>
 
-				{#if activeTab === 'incoming_links'}
-					<IncomingLinksTab items={updatedIncomingLinksList} />
-				{:else if activeTab === 'normative_references'}
-					<NormativeReferencesTab
+				{#if activeTab === 'report'}
+					<ReportTab
 						taskId={task.id}
+						taskStatus={task.status}
+						{taskResult}
 						articles={modalArticles}
-						normativeReferences={task.result?.normative_references || []}
-						normativeRelations={task.result?.normative_relations || []}
 						{ollamaActive}
-						onrefresh={() => onopendetail(task.id)}
+						onstartollama={triggerAiBatchExtraction}
+						{ondoublecheckllm}
+						onselecttab={(tab) => (activeTab = tab)}
 					/>
 				{:else if activeTab === 'linked_laws'}
 					<LinkedLawsTab
+						taskId={task.id}
+						{taskResult}
+						articles={modalArticles}
+						normativeRelations={taskResult?.normative_relations || []}
+						{ollamaActive}
+						onrefresh={() => onopendetail(task.id)}
 						{linkedLawsList}
 						{linkedLawsAudit}
 						{downloadingLawsMap}
@@ -270,6 +241,19 @@
 						{handleArticleBadgeLeave}
 						{onexecutelaw}
 						{onopendetail}
+					/>
+				{:else if activeTab === 'incoming_links'}
+					<IncomingLinksTab items={updatedIncomingLinksList} />
+				{:else if activeTab === 'normative_references'}
+					<NormativeReferencesTab
+						taskId={task.id}
+						{taskResult}
+						articles={modalArticles}
+						normativeReferences={taskResult?.normative_references || []}
+						normativeRelations={taskResult?.normative_relations || []}
+						{ollamaActive}
+						onrefresh={() => onopendetail(task.id)}
+						{ondoublecheckllm}
 					/>
 				{:else if activeTab === 'articles'}
 				<div>
@@ -289,7 +273,11 @@
 							{/if}
 							{#if task.result && task.result.articles_count}
 								<span class="text-xs font-mono font-bold text-[#7A2222] bg-[#FAF6F0] px-2.5 py-1 rounded-xl border border-[#E7DFD5]">
-									{task.result.articles_count} articoli estratti complessivi
+									{#if task.result.total_articles}
+										{task.result.articles_count} su {task.result.total_articles} articoli estratti complessivi
+									{:else}
+										{task.result.articles_count} articoli estratti complessivi
+									{/if}
 								</span>
 							{/if}
 						</div>
@@ -299,7 +287,11 @@
 						<div class="mb-4 p-3 bg-amber-50 rounded-xl border border-amber-200 text-xs text-amber-900 font-medium flex items-center justify-between animate-pulse shadow-2xs">
 							<span class="flex items-center gap-2">
 								<span class="inline-block w-2 h-2 rounded-full bg-amber-500 animate-ping"></span>
-								⏳ Scaricamento in corso... ({modalArticles.length} articoli estratti finora)
+								{#if task.result && task.result.total_articles}
+									⏳ Scaricamento in corso... ({modalArticles.length} su {task.result.total_articles} articoli estratti finora)
+								{:else}
+									⏳ Scaricamento in corso... ({modalArticles.length} articoli estratti finora)
+								{/if}
 							</span>
 							<span class="font-mono font-bold">{task.progress}%</span>
 						</div>
@@ -412,37 +404,98 @@
 
 			</div>
 
-			<!-- Modal Footer -->
-			<div class="p-4 border-t border-[#E7DFD5] bg-[#FAF6F0] flex items-center justify-between gap-3">
-				<Button variant="outline" size="sm" onclick={onclose}>Chiudi</Button>
-
-				<div class="flex items-center gap-2">
-					<Button
-						variant="outline"
-						size="sm"
-						onclick={() => onrequestexecute(task.id, false)}
-						disabled={task.status === 'IN_PROGRESS'}
-					>
-						<Play class="w-3.5 h-3.5" />
-						{task.status === 'COMPLETED' || task.status === 'SUBMITTED' ? 'Riesegui Task' : task.status === 'IN_PROGRESS' ? 'In corso...' : 'Esegui Ora'}
-					</Button>
-
-					{#if task.status === 'COMPLETED'}
-						<Button
-							variant="primary"
-							size="sm"
-							onclick={() => oninitsubmit(task.id)}
-							disabled={submittingId === task.id}
-						>
-							<Send class="w-3.5 h-3.5" />
-							{submittingId === task.id ? 'Invio...' : 'Sottometti al Server Civitas'}
-						</Button>
-					{:else if task.status === 'SUBMITTED'}
-						<div class="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-100 text-emerald-800 rounded-xl text-xs font-bold border border-emerald-300">
-							<CheckCircle2 class="w-3.5 h-3.5 text-emerald-600" />
-							Sottomesso al Server
+			<!-- Modal Footer with Progress Bar & Collapsible Log Drawer -->
+			<div class="border-t border-[#E7DFD5] bg-[#FAF6F0] p-4 space-y-3">
+				<!-- Footer Bar: Status, Progress Bar & Collapsible Log Toggle -->
+				<div class="space-y-2">
+					<div class="flex items-center justify-between text-xs font-semibold text-[#57534E]">
+						<div class="flex items-center gap-2">
+							<span class="flex items-center gap-1.5 font-bold text-[#7A2222]">
+								<Clock class="w-3.5 h-3.5 text-[#7A2222]" /> Stato Avanzamento:
+								{#if task.status === 'IN_PROGRESS'}
+									<RefreshCw class="w-3 h-3 animate-spin text-[#7A2222] ml-0.5" />
+								{/if}
+							</span>
+							{#if task.status === 'SUBMITTED'}
+								<Badge variant="green">SOTTOMESSO AL SERVER CIVITAS</Badge>
+							{:else if task.status === 'COMPLETED'}
+								<Badge variant="green">COMPLETATO LOCALE (100%)</Badge>
+							{:else if task.status === 'STALE'}
+								<Badge variant="amber">TASK BLOCCATO ({task.progress}%)</Badge>
+							{:else if task.status === 'IN_PROGRESS'}
+								<Badge variant="amber">IN ESECUZIONE ({task.progress}%)</Badge>
+							{:else}
+								<Badge variant="amber">IN ATTESA (0%)</Badge>
+							{/if}
 						</div>
-					{/if}
+
+						<button
+							type="button"
+							onclick={() => (showLogsFooter = !showLogsFooter)}
+							class="px-2.5 py-1 rounded-lg bg-white border border-[#E7DFD5] text-[#7A2222] hover:bg-stone-50 transition-all flex items-center gap-1.5 cursor-pointer text-xs font-bold shadow-2xs"
+						>
+							<Terminal class="w-3.5 h-3.5 text-stone-600" />
+							<span>Log di Esecuzione Task</span>
+							{#if showLogsFooter}
+								<ChevronUp class="w-3.5 h-3.5 text-[#7A2222]" />
+							{:else}
+								<ChevronDown class="w-3.5 h-3.5 text-[#7A2222]" />
+							{/if}
+						</button>
+					</div>
+
+					<!-- Visual Progress Bar Graphic -->
+					<div class="w-full bg-[#E7DFD5] h-2 rounded-full overflow-hidden shadow-inner">
+						<div
+							class="bg-[#7A2222] h-full transition-all duration-300 rounded-full"
+							style="width: {task.progress}%;"
+						></div>
+					</div>
+				</div>
+
+				<!-- Collapsible Terminal Log Drawer (Normally Closed) -->
+				{#if showLogsFooter}
+					<div bind:this={logsContainer} onscroll={handleLogsScroll} class="bg-[#1C1917] text-emerald-400 p-3.5 rounded-xl font-mono text-[11px] leading-relaxed max-h-48 overflow-y-auto border border-stone-800 shadow-inner animate-in fade-in">
+						{#if task.logs}
+							<pre class="whitespace-pre-wrap">{task.logs}</pre>
+						{:else}
+							<span class="text-stone-500 italic">Nessun log di esecuzione registrato per questa attività.</span>
+						{/if}
+					</div>
+				{/if}
+
+				<!-- Footer Actions Row -->
+				<div class="flex items-center justify-between gap-3 pt-2 border-t border-[#E7DFD5]">
+					<Button variant="outline" size="sm" onclick={onclose}>Chiudi</Button>
+
+					<div class="flex items-center gap-2">
+						<Button
+							variant="outline"
+							size="sm"
+							onclick={() => onrequestexecute(task.id, false)}
+							disabled={task.status === 'IN_PROGRESS'}
+						>
+							<Play class="w-3.5 h-3.5" />
+							{task.status === 'COMPLETED' || task.status === 'SUBMITTED' ? 'Riesegui Task' : task.status === 'IN_PROGRESS' ? 'In corso...' : 'Esegui Ora'}
+						</Button>
+
+						{#if task.status === 'COMPLETED'}
+							<Button
+								variant="primary"
+								size="sm"
+								onclick={() => oninitsubmit(task.id)}
+								disabled={submittingId === task.id}
+							>
+								<Send class="w-3.5 h-3.5" />
+								{submittingId === task.id ? 'Invio...' : 'Sottometti al Server Civitas'}
+							</Button>
+						{:else if task.status === 'SUBMITTED'}
+							<div class="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-100 text-emerald-800 rounded-xl text-xs font-bold border border-emerald-300">
+								<CheckCircle2 class="w-3.5 h-3.5 text-emerald-600" />
+								Sottomesso al Server
+							</div>
+						{/if}
+					</div>
 				</div>
 			</div>
 

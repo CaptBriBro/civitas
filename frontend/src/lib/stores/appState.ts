@@ -5,11 +5,12 @@ export const API_BASE = typeof window !== 'undefined'
 	: 'http://localhost:8069/api/v1';
 
 export interface AppSettings {
-	civitas_mode: string;
-	civitas_dev_url: string;
-	civitas_remote_url: string;
+	id?: string;
+	target_civitas_url?: string;
 	ollama_url: string;
-	user_token: string | null;
+	default_ollama_model?: string;
+	user_identity?: string | null;
+	server_auth_token?: string | null;
 }
 
 export interface ServerStatus {
@@ -29,11 +30,8 @@ export interface ServerStatus {
 
 
 export const settingsStore = writable<AppSettings>({
-	civitas_mode: 'dev',
-	civitas_dev_url: 'http://localhost:8030/api/v1',
-	civitas_remote_url: 'https://api.civitas.org/api/v1',
 	ollama_url: 'http://localhost:11434',
-	user_token: null
+	default_ollama_model: 'llama3.1:latest'
 });
 
 export const serverStatusStore = writable<ServerStatus>({

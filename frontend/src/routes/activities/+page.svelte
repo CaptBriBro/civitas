@@ -35,12 +35,99 @@
 	let activeModalTab = $state('articles'); // 'articles' | 'linked_laws' | 'versions' | 'changes'
 	let selectedTaskDetail = $state<LocalTaskItem | null>(null);
 
-	let linkedLawsList = $derived((selectedTaskDetail?.result?.linked_laws || []).filter((law: any) => {
-		const lawId = law.id || law.task_id;
+	let linkedLawsList = $derived((() => {
+		if (!selectedTaskDetail) return [];
 		const currId = (selectedTaskDetail as any)?.task_id || selectedTaskDetail?.id;
-		const currTitle = selectedTaskDetail?.title || '';
-		return lawId !== currId && law.title?.trim().toUpperCase() !== currTitle?.trim().toUpperCase();
-	}));
+		const currTitle = (selectedTaskDetail?.title || '').trim().toUpperCase();
+
+		const rawLinked = (selectedTaskDetail?.result?.linked_laws || []).filter((law: any) => {
+			const lawId = law.id || law.task_id;
+			return lawId !== currId && law.title?.trim().toUpperCase() !== currTitle;
+		});
+
+		const extraLawsMap = new Map<string, any>();
+
+		const relations = selectedTaskDetail?.result?.normative_relations || [];
+		for (const r of relations) {
+			if (r.family === 'AMENDMENT' || r.type === 'ABROGATION' || r.is_abrogated_transfer) {
+				const repealingTitle = r.target?.raw_text || r.target_act_title || 'Legge Abrogante';
+				const cleanKey = repealingTitle.trim().toUpperCase();
+				if (!extraLawsMap.has(cleanKey)) {
+					extraLawsMap.set(cleanKey, {
+						id: `law-extra-${cleanKey.replace(/[^A-Z0-9]/g, '-')}`,
+						title: repealingTitle,
+						description: `Rilevato da estrazione normattiva / Ollama per l'articolo ${r.source_article}`,
+						link_type: 'ABROGATION',
+						reason: r.explanation || r.transfer_note || `Relazione di abrogazione rilevata per ${r.source_article}`,
+						target_article: r.source_article,
+						target_articles: [r.source_article],
+						source_law_article: r.target?.provision?.article || null
+					});
+				} else {
+					const existing = extraLawsMap.get(cleanKey);
+					if (r.source_article && !existing.target_articles.includes(r.source_article)) {
+						existing.target_articles.push(r.source_article);
+					}
+				}
+			}
+		}
+
+		const articles = selectedTaskDetail?.result?.articles || [];
+		for (const a of articles) {
+			if (a.status === 'REPEALED' || a.is_repealed || a.llm_verification?.is_abrogated) {
+				const artName = a.article || (a.numero ? `Art. ${a.numero}` : '');
+				const repealingTitle = a.repealed_by || a.repealing_law || a.llm_verification?.repealing_law_title || 'Legge Abrogante';
+				const cleanKey = repealingTitle.trim().toUpperCase();
+				if (!extraLawsMap.has(cleanKey)) {
+					extraLawsMap.set(cleanKey, {
+						id: `law-extra-${cleanKey.replace(/[^A-Z0-9]/g, '-')}`,
+						title: repealingTitle,
+						description: `Articolo ${artName} in stato ABROGATO.`,
+						link_type: 'ABROGATION',
+						reason: `L'articolo ${artName} è stato espressamente abrogato o sostituito da ${repealingTitle}.`,
+						target_article: artName,
+						target_articles: [artName],
+						source_law_article: a.repealing_article || null
+					});
+				} else {
+					const existing = extraLawsMap.get(cleanKey);
+					if (artName && !existing.target_articles.includes(artName)) {
+						existing.target_articles.push(artName);
+					}
+				}
+			}
+		}
+
+		// Strictly deduplicate rawLinked + extraLawsMap by normalized title & ID
+		const resultMap = new Map<string, any>();
+		const allItems = [...rawLinked, ...extraLawsMap.values()];
+
+		for (const item of allItems) {
+			const rawTitle = String(item.title || item.id || '').trim();
+			const normKey = rawTitle.toUpperCase().replace(/[^A-Z0-9]/g, '');
+			if (!normKey) continue;
+
+			const tArts = item.target_articles || [item.target_article].filter(Boolean);
+
+			if (!resultMap.has(normKey)) {
+				resultMap.set(normKey, {
+					...item,
+					target_articles: [...tArts]
+				});
+			} else {
+				const existing = resultMap.get(normKey);
+				for (const ta of tArts) {
+					if (!existing.target_articles.includes(ta)) {
+						existing.target_articles.push(ta);
+					}
+				}
+				if (item.downloaded) existing.downloaded = true;
+				if (!existing.urn && item.urn) existing.urn = item.urn;
+			}
+		}
+
+		return Array.from(resultMap.values());
+	})());
 	let articleVersionsList = $derived(selectedTaskDetail?.result?.article_versions || []);
 	let normativeChangesList = $derived(selectedTaskDetail?.result?.normative_changes || []);
 	let linkedLawsAudit = $derived(selectedTaskDetail?.result?.linked_laws_audit);
@@ -133,12 +220,6 @@
 		isHoveringBadge = true;
 	}
 
-	let repealingArticle = $derived(modalArticles.find((a: any) => 
-		(a.text?.toUpperCase().includes('SONO ABROGATI') || 
-		 a.text?.toUpperCase().includes('È ABROGATO') || 
-		 a.rubrica?.toUpperCase().includes('ABROGAZIONE'))
-	));
-
 	function handleArticleBadgeLeave() {
 		isHoveringBadge = false;
 	}
@@ -168,25 +249,33 @@
 		targetArticle: string;
 		articleText: string;
 		taskTitle: string;
+		mode?: 'abrogation' | 'relations';
 	} | null>(null);
 
-	function doubleCheckAbrogationLlm(taskId: string, lawId: string, targetArticle: string, e?: Event) {
+	function doubleCheckAbrogationLlm(taskId: string, lawId: string, targetArticle: string, e?: Event, mode?: 'abrogation' | 'relations') {
 		if (e) e.stopPropagation();
-		// Find article text from current task detail
+		// Prioritize source article label (lawId or targetArticle)
+		const sourceArtLabel = lawId && lawId !== 'Articolo' ? lawId : targetArticle;
+		const arts = selectedTaskDetail?.result?.articles || [];
+		const artObj = arts.find((a: any) =>
+			a.id === sourceArtLabel ||
+			a.article === sourceArtLabel ||
+			a.article === `Art. ${sourceArtLabel}` ||
+			(a.article && sourceArtLabel && a.article.replace('Art. ', '').trim() === sourceArtLabel.replace('Art. ', '').trim())
+		);
 		const artVersions = (selectedTaskDetail?.result?.article_versions || []).filter(
-			(v: any) => v.article_id === lawId
+			(v: any) => v.article_id === artObj?.id || v.source_article === sourceArtLabel || v.article_id === sourceArtLabel
 		);
 		const lastVer = artVersions[artVersions.length - 1];
-		const arts = selectedTaskDetail?.result?.articles || [];
-		const artObj = arts.find((a: any) => a.id === lawId || a.article === targetArticle);
 		const articleText = lastVer?.text || artObj?.text || '';
 
 		abrogationModal = {
 			taskId,
-			lawId,
-			targetArticle,
+			lawId: sourceArtLabel,
+			targetArticle: sourceArtLabel,
 			articleText,
-			taskTitle: selectedTaskDetail?.title || ''
+			taskTitle: selectedTaskDetail?.title || '',
+			mode: mode || 'relations'
 		};
 	}
 
@@ -296,6 +385,11 @@
 	let updatesTypeCount = $derived($tasksStore.filter((t) => t.task_type === 'CHECK_UPDATES').length);
 
 	let modalArticles = $derived((selectedTaskDetail?.result?.articles || []) as any[]);
+	let repealingArticle = $derived(modalArticles.find((a: any) => 
+		(a.text?.toUpperCase().includes('SONO ABROGATI') || 
+		 a.text?.toUpperCase().includes('È ABROGATO') || 
+		 a.rubrica?.toUpperCase().includes('ABROGAZIONE'))
+	));
 	let filteredModalArticles = $derived(modalArticles.filter((a) => {
 		if (!articleSearchQuery) return true;
 		const q = articleSearchQuery.toLowerCase();
@@ -319,7 +413,9 @@
 		submitMessage = '';
 		articleSearchQuery = '';
 		articlesPage = 1;
-		activeModalTab = 'articles';
+		if (!showModal || (selectedTaskDetail && selectedTaskDetail.id !== taskId)) {
+			activeModalTab = 'articles';
+		}
 		userScrolledUp = false;
 
 		if (selectedTaskDetail && !isBackNavigation && selectedTaskDetail.id !== taskId) {
@@ -379,11 +475,13 @@
 			if (updated) {
 				selectedTaskDetail = updated;
 				await fetchTasks();
-				if ((updated.status === 'COMPLETED' || updated.status === 'SUBMITTED' || updated.status === 'FAILED') && (Date.now() - startTime > 1500)) {
+				const activeJobs = updated.result?.active_llm_jobs || {};
+				const hasRunningLlmJob = Object.values(activeJobs).some((j: any) => j?.status === 'IN_PROGRESS');
+				if (!hasRunningLlmJob && (updated.status === 'COMPLETED' || updated.status === 'SUBMITTED' || updated.status === 'FAILED') && (Date.now() - startTime > 1500)) {
 					clearInterval(pollInterval);
 				}
 			}
-		}, 500);
+		}, 600);
 	}
 
 	let showConfirmResetModal = $state(false);
@@ -675,9 +773,21 @@
 		targetArticle={abrogationModal.targetArticle}
 		articleText={abrogationModal.articleText}
 		taskTitle={abrogationModal.taskTitle}
-		onclose={() => (abrogationModal = null)}
-		onverified={() => {
-			if (selectedTaskDetail) openTaskDetail(selectedTaskDetail.id);
+		mode={abrogationModal.mode}
+		onclose={async () => {
+			abrogationModal = null;
+			if (selectedTaskDetail) {
+				const fresh = await fetchTaskDetail(selectedTaskDetail.id);
+				if (fresh) selectedTaskDetail = fresh;
+				await fetchTasks();
+			}
+		}}
+		onverified={async () => {
+			if (selectedTaskDetail) {
+				const fresh = await fetchTaskDetail(selectedTaskDetail.id);
+				if (fresh) selectedTaskDetail = fresh;
+				await fetchTasks();
+			}
 		}}
 	/>
 {/if}

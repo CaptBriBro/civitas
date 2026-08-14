@@ -144,8 +144,9 @@ class OllamaService:
             payload["system"] = system_prompt
 
         try:
-            # LLM generation can take time, especially on CPU
-            async with httpx.AsyncClient(timeout=300.0) as client:
+            # Connect timeout (10s) and per-article read timeout (180s / 3 min)
+            timeout_config = httpx.Timeout(180.0, connect=10.0)
+            async with httpx.AsyncClient(timeout=timeout_config) as client:
                 res = await client.post(f"{url}/api/generate", json=payload)
                 if res.status_code == 200:
                     data = res.json()
@@ -158,8 +159,8 @@ class OllamaService:
                     }
                 return {"status": "error", "message": f"HTTP {res.status_code}: {res.text}"}
         except httpx.TimeoutException:
-            return {"status": "error", "message": "Timeout durante la generazione. Il modello potrebbe essere troppo lento per questo input."}
+            return {"status": "error", "message": "Timeout 180s (3 min) durante la generazione Ollama."}
         except httpx.ConnectError:
-            return {"status": "error", "message": f"Impossibile connettersi ad Ollama su {url}. Assicurati che il servizio sia avviato."}
+            return {"status": "error", "message": f"Impossibile connettersi ad Ollama su {url}."}
         except Exception as e:
             return {"status": "error", "message": str(e)}

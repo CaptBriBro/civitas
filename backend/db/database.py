@@ -47,6 +47,8 @@ def _migrate_db_schema():
                 cursor.execute("ALTER TABLE localsettings ADD COLUMN target_civitas_url TEXT DEFAULT 'http://localhost:8030';")
             if "user_identity" not in ls_cols:
                 cursor.execute("ALTER TABLE localsettings ADD COLUMN user_identity TEXT;")
+            if "default_ollama_model" not in ls_cols:
+                cursor.execute("ALTER TABLE localsettings ADD COLUMN default_ollama_model TEXT DEFAULT 'llama3.1:latest';")
         
         cursor.execute("UPDATE localsettings SET id = 'default' WHERE id = 1 OR id = '1';")
 
@@ -117,6 +119,20 @@ def init_db():
                 name="Parser Articoli di Codice Normativo",
                 description="Estrae il numero articolo, la rubrica ed il testo da blocchi di testo normativo.",
                 template="Analizza il seguente testo estratto da un codice normativo ed estrai articolo per articolo:\nRestituisci un JSON con una lista di oggetti: article_num, rubrica, text.",
+                version="1.0.0"
+            ))
+            session.add(CachedPrompt(
+                id="normative_relation_extraction",
+                name="Estrazione Relazioni Normative e Rinvii (Prompt v1)",
+                description="Estrazione strutturata delle relazioni esplicite tra disposizioni normative per famiglie e tipi.",
+                template="Sei un componente di estrazione strutturata di un sistema di rappresentazione della normativa italiana.\n\nIl tuo compito e' identificare ESCLUSIVAMENTE le relazioni esplicitamente espresse nel testo fornito tra la disposizione corrente e altre disposizioni.\n\nREGOLE TASSATIVE DI TARGET RESOLUTION:\n1. Ogni qual volta nel testo compare la menzione o citazione di un articolo specifico (es. 'art. 3', 'articolo 5'), DEVI ESTRARRE OBBLIGATORIAMENTE il riferimento normativo numerico in target.provision.article (es. 'Art. 3').\n2. Il campo target.raw_text DEVE riportare la dicitura esatta della citazione.\n\nTASSONOMIA: REFERENCE, APPLICATION, PRECEDENCE, CONDITION, AMENDMENT.",
+                version="1.0.0"
+            ))
+            session.add(CachedPrompt(
+                id="law_abrogation_verification",
+                name="Verifica Abrogazione Legge",
+                description="Verifica e convalida delle clausole di abrogazione e delle leggi collegate.",
+                template="Sei un sistema esperto di analisi giuridica ed estrazione strutturata delle abrogazioni normative per Civitas.\n\nAnalizza il testo ed estrai is_abrogated, repealing_law_title, repealing_law_urn, repealing_source_article, abrogation_type, confidence, explanation.\n\nSE L'ARTICOLO DELL'ATTO ABROGANTE NON E' CITATO ESPRESSAMENTE, DEVI TASSATIVAMENTE RESTITUIRE null in repealing_source_article. NON SCRIVERE MAI '(ipotesi)', '(presunto)' O ALTRI COMMENTI!",
                 version="1.0.0"
             ))
 

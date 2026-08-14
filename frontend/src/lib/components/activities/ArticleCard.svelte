@@ -54,7 +54,7 @@
 		!!llmVerification
 	);
 	let llmLabel = $derived(
-		art.identification_label || lastVersion?.identification_label || 'Verificato con LLM Ollama'
+		art.identification_label || lastVersion?.identification_label || 'Verificato con AI'
 	);
 </script>
 
@@ -117,7 +117,7 @@
 		<div class="mt-2.5 p-3 rounded-xl bg-amber-50/90 border border-amber-300 space-y-2">
 			<div class="flex items-center justify-between">
 				<span class="text-xs font-bold text-amber-950 flex items-center gap-1.5 font-display">
-					⚡ Rinvii & Citazioni Rilevati dall'Algoritmo Euristico (Regex):
+					⚡ Rinvii & Citazioni Rilevati nel Testo:
 				</span>
 				<span class="text-[10px] font-mono font-bold bg-amber-200 text-amber-950 px-2 py-0.5 rounded-full border border-amber-300">
 					Confidenza: {Math.round((art.candidate_score || 0.75) * 100)}%
@@ -178,7 +178,7 @@
 
 			{#if ollamaActive}
 				<button
-					onclick={(e) => ondoublecheckllm(taskId, art.id, art.article, e)}
+					onclick={(e) => ondoublecheckllm(taskId, art.id, art.article, e, 'abrogation')}
 					disabled={verifyingLlmMap[llmKey]}
 					class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-semibold transition-all border
 						{verifyingLlmMap[llmKey]
@@ -193,16 +193,16 @@
 						<svg class="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4l3-3-3-3v4a8 8 0 00-8 8h4z"/></svg>
 						Estrazione in corso…
 					{:else if isLlmVerified}
-						✓ Verificato con Ollama (Rianalizza)
+						✓ Verificato con AI (Rianalizza)
 					{:else if art.candidate_score && art.candidate_score >= 0.50}
-						🤖 Estrai Rinvii con Ollama
+						🤖 Estrai Rinvii con AI
 					{:else}
-						🤖 Analizza Rinvii con Ollama
+						🤖 Analizza Rinvii con AI
 					{/if}
 				</button>
 			{:else}
 				<span class="text-[10px] text-stone-400 italic flex items-center gap-1">
-					<span>🤖</span> Ollama non disponibile
+					<span>🤖</span> AI non disponibile
 				</span>
 			{/if}
 		</div>
