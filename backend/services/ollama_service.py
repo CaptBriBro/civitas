@@ -133,7 +133,8 @@ class OllamaService:
             return {"status": "error", "message": str(e)}
 
     @staticmethod
-    async def generate_chat(ollama_url: str, model: str, prompt: str, system_prompt: Optional[str] = None) -> Dict[str, Any]:
+    def generate_chat_sync(ollama_url: str, model: str, prompt: str, system_prompt: Optional[str] = None, timeout: float = 180.0) -> Dict[str, Any]:
+        import requests
         url = ollama_url.rstrip("/")
         payload = {
             "model": model,
@@ -144,23 +145,18 @@ class OllamaService:
             payload["system"] = system_prompt
 
         try:
-            # Connect timeout (10s) and per-article read timeout (180s / 3 min)
-            timeout_config = httpx.Timeout(180.0, connect=10.0)
-            async with httpx.AsyncClient(timeout=timeout_config) as client:
-                res = await client.post(f"{url}/api/generate", json=payload)
-                if res.status_code == 200:
-                    data = res.json()
-                    return {
-                        "status": "success",
-                        "response": data.get("response", ""),
-                        "model": data.get("model", model),
-                        "total_duration_ms": round(data.get("total_duration", 0) / 1_000_000),
-                        "eval_count": data.get("eval_count", 0)
-                    }
-                return {"status": "error", "message": f"HTTP {res.status_code}: {res.text}"}
-        except httpx.TimeoutException:
-            return {"status": "error", "message": "Timeout 180s (3 min) durante la generazione Ollama."}
-        except httpx.ConnectError:
-            return {"status": "error", "message": f"Impossibile connettersi ad Ollama su {url}."}
+            res = requests.post(f"{url}/api/generate", json=payload, timeout=(10.0, timeout))
+            if res.status_code == 200:
+                data = res.json()
+                return {
+                    "status": "success",
+                    "response": data.get("response", ""),
+                    "model": data.get("model", model),
+                    "total_duration_ms": round(data.get("total_duration", 0) / 1_000_000),
+                    "eval_count": data.get("eval_count", 0)
+                }
+            return {"status": "error", "message": f"HTTP {res.status_code}: {res.text}"}
+        except requests.Timeout:
+            return {"status": "error", "message": f"Timeout {timeout}s durante la generazione AI Engine."}
         except Exception as e:
             return {"status": "error", "message": str(e)}

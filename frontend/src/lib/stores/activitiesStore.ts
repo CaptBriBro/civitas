@@ -79,6 +79,19 @@ export async function resetTask(taskId: string) {
 	}
 }
 
+export async function resetAllTasks(): Promise<boolean> {
+	try {
+		const res = await fetch(`${API_BASE}/reset-all`, { method: 'POST' });
+		if (res.ok) {
+			await fetchTasks();
+			return true;
+		}
+	} catch (e) {
+		console.error('Failed to reset all tasks:', e);
+	}
+	return false;
+}
+
 export async function submitTaskToServer(taskId: string, token?: string): Promise<{ success: boolean; message: string }> {
 	try {
 		const url = token ? `${API_BASE}/tasks/${taskId}/submit?token=${encodeURIComponent(token)}` : `${API_BASE}/tasks/${taskId}/submit`;

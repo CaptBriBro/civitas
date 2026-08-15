@@ -26,7 +26,8 @@
 		ChevronDown,
 		ChevronUp,
 		Send,
-		BarChart3
+		BarChart3,
+		MessageSquare
 	} from 'lucide-svelte';
 
 	let {
@@ -116,145 +117,167 @@
 			console.error('Error starting AI batch extraction:', e);
 		}
 	}
+
+	let showLiveChatDrawer = $state(false);
+	let liveChatArticle = $state('');
+	let liveChatArticleText = $state('');
+	let liveChatActiveTab = $state<'chat' | 'prompt'>('chat');
+	let promptCopied = $state(false);
+	let selectedModel = $state('llama3.1:latest');
+
+	const FULL_SYSTEM_PROMPT_TEXT = `Sei un componente di estrazione strutturata di un sistema di rappresentazione della normativa italiana.
+Identifica ESCLUSIVAMENTE le relazioni esplicitamente espresse nel testo fornito dell'articolo. Non dedurre relazioni implicite. Non inventare riferimenti non presenti.`;
+
+	function copySystemPrompt() {
+		navigator.clipboard.writeText(FULL_SYSTEM_PROMPT_TEXT);
+		promptCopied = true;
+		setTimeout(() => (promptCopied = false), 2000);
+	}
 </script>
 
 {#if show && task}
-	<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-in fade-in">
-		<div class="bg-white rounded-2xl max-w-4xl w-full max-h-[92vh] flex flex-col border border-[#E7DFD5] shadow-2xl overflow-hidden">
+	<div class="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-black/60 backdrop-blur-xs animate-in fade-in overflow-y-auto">
+		<div class="w-full my-auto transition-all duration-300 max-h-[92vh] {showLiveChatDrawer ? 'max-w-7xl flex flex-row items-stretch justify-center gap-5' : 'max-w-4xl flex flex-col'}">
 			
-			<!-- Modal Header -->
-			<div class="p-5 border-b border-[#E7DFD5] bg-[#FAF6F0] flex items-start justify-between gap-4">
-				<div>
-					{#if modalTaskHistory.length > 0}
-						<button
-							onclick={ongoback}
-							class="inline-flex items-center gap-1.5 px-3 py-1 bg-white border border-[#E7DFD5] text-[#7A2222] text-xs font-bold rounded-xl hover:bg-[#FAF6F0] transition-colors mb-2 shadow-2xs cursor-pointer"
-						>
-							<ArrowLeft class="w-3.5 h-3.5" />
-							Torna a {modalTaskHistory[modalTaskHistory.length - 1].title}
-						</button>
-					{/if}
-					<div class="flex items-center gap-2 mb-1">
-						<h2 class="text-lg font-bold font-display text-[#7A2222]">{task.title}</h2>
-						<Badge variant="terracotta">{task.task_type}</Badge>
-					</div>
-					<p class="text-xs text-[#57534E] font-serif italic">{task.description}</p>
-				</div>
-
-				<button
-					onclick={onclose}
-					class="p-1.5 rounded-xl text-[#78716C] hover:text-[#1C1917] hover:bg-[#E7DFD5]/50 transition-all"
-				>
-					<X class="w-5 h-5" />
-				</button>
-			</div>
-
-			<!-- Modal Body (Scrollable) -->
-			<div class="p-6 space-y-6 overflow-y-auto flex-1">
-
-				<!-- Submit Feedback Message Alert -->
-				{#if submitMessage}
-					<div class="p-3.5 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs flex items-start gap-2 animate-in fade-in">
-						<CheckCircle2 class="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-						<div>
-							<strong class="font-bold block mb-0.5">Stato Sottomissione Server:</strong>
-							<span>{submitMessage}</span>
+			<!-- Modale Principale Attiva (A Sinistra quando la Chat è aperta) -->
+			<div class="bg-white rounded-2xl {showLiveChatDrawer ? 'w-1/2' : 'w-full'} max-h-[92vh] flex flex-col border border-[#E7DFD5] shadow-2xl overflow-hidden min-w-0 transition-all duration-300">
+			
+				<!-- Modal Header -->
+				<div class="p-5 border-b border-[#E7DFD5] bg-[#FAF6F0] flex items-start justify-between gap-4">
+					<div>
+						{#if modalTaskHistory.length > 0}
+							<button
+								onclick={ongoback}
+								class="inline-flex items-center gap-1.5 px-3 py-1 bg-white border border-[#E7DFD5] text-[#7A2222] text-xs font-bold rounded-xl hover:bg-[#FAF6F0] transition-colors mb-2 shadow-2xs cursor-pointer"
+							>
+								<ArrowLeft class="w-3.5 h-3.5" />
+								Torna a {modalTaskHistory[modalTaskHistory.length - 1].title}
+							</button>
+						{/if}
+						<div class="flex items-center gap-2 mb-1">
+							<h2 class="text-lg font-bold font-display text-[#7A2222]">{task.title}</h2>
+							<Badge variant="terracotta">{task.task_type}</Badge>
 						</div>
+						<p class="text-xs text-[#57534E] font-serif italic">{task.description}</p>
 					</div>
-				{/if}
-
-				<!-- Modal Sub-Tabs: Report | Articles | References | Versions | Changes -->
-				<div class="flex items-center gap-2 border-b border-[#E7DFD5] pb-2 overflow-x-auto">
-					<button
-						onclick={() => (activeTab = 'report')}
-						class="px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shrink-0 {activeTab === 'report' ? 'bg-[#7A2222] text-white shadow-2xs' : 'bg-[#FAF6F0] text-[#57534E] hover:bg-[#F5EBE6]'}"
-					>
-						<BarChart3 class="w-3.5 h-3.5 text-amber-500" /> Report & Sintesi
-					</button>
 
 					<button
-						onclick={() => (activeTab = 'articles')}
-						class="px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shrink-0 {activeTab === 'articles' ? 'bg-[#7A2222] text-white shadow-2xs' : 'bg-[#FAF6F0] text-[#57534E] hover:bg-[#F5EBE6]'}"
+						onclick={onclose}
+						class="p-1.5 rounded-xl text-[#78716C] hover:text-[#1C1917] hover:bg-[#E7DFD5]/50 transition-all"
 					>
-						<BookOpen class="w-3.5 h-3.5" /> Articoli Estratti ({modalArticles.length})
+						<X class="w-5 h-5" />
 					</button>
-
-					<button
-						onclick={() => (activeTab = 'normative_references')}
-						class="px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shrink-0 {activeTab === 'normative_references' ? 'bg-[#7A2222] text-white shadow-2xs' : 'bg-sky-100/70 text-sky-900 border border-sky-300/80 hover:bg-sky-200/80'}"
-					>
-						<Sparkles class="w-3.5 h-3.5 text-sky-800" /> Rinvii & Relazioni Normative ({totalReferencesCount()})
-					</button>
-
-					{#if normativeChangesList.length > 0}
-						<button
-							onclick={() => (activeTab = 'changes')}
-							class="px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shrink-0 {activeTab === 'changes' ? 'bg-[#7A2222] text-white shadow-2xs' : 'bg-[#FAF6F0] text-[#57534E] hover:bg-[#F5EBE6]'}"
-						>
-							<Sparkles class="w-3.5 h-3.5" /> Modifiche Normative ({normativeChangesList.length})
-						</button>
-					{/if}
-
-					{#if linkedLawsList && linkedLawsList.length > 0}
-						<button
-							onclick={() => (activeTab = 'linked_laws')}
-							class="px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shrink-0 {activeTab === 'linked_laws' ? 'bg-[#7A2222] text-white shadow-2xs' : 'bg-amber-100/70 text-amber-950 border border-amber-300/80 hover:bg-amber-200/80'}"
-						>
-							<Link2 class="w-3.5 h-3.5 text-amber-800" /> Leggi & Riferimenti Connessi ({linkedLawsList.length})
-						</button>
-					{/if}
-
-					{#if updatedIncomingLinksList && updatedIncomingLinksList.length > 0}
-						<button
-							onclick={() => (activeTab = 'incoming_links')}
-							class="px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shrink-0 {activeTab === 'incoming_links' ? 'bg-amber-800 text-white shadow-2xs' : 'bg-amber-100/90 text-amber-950 border border-amber-300 hover:bg-amber-200'}"
-						>
-							<Sparkles class="w-3.5 h-3.5 text-amber-500" /> Link Aggiornati & Sanati ({updatedIncomingLinksList.length})
-						</button>
-					{/if}
 				</div>
 
-				{#if activeTab === 'report'}
-					<ReportTab
-						taskId={task.id}
-						taskStatus={task.status}
-						{taskResult}
-						articles={modalArticles}
-						{ollamaActive}
-						onstartollama={triggerAiBatchExtraction}
-						{ondoublecheckllm}
-						onselecttab={(tab) => (activeTab = tab)}
-					/>
-				{:else if activeTab === 'linked_laws'}
-					<LinkedLawsTab
-						taskId={task.id}
-						{taskResult}
-						articles={modalArticles}
-						normativeRelations={taskResult?.normative_relations || []}
-						{ollamaActive}
-						onrefresh={() => onopendetail(task.id)}
-						{linkedLawsList}
-						{linkedLawsAudit}
-						{downloadingLawsMap}
-						{tasksStore}
-						{handleArticleBadgeHover}
-						{handleArticleBadgeLeave}
-						{onexecutelaw}
-						{onopendetail}
-					/>
-				{:else if activeTab === 'incoming_links'}
-					<IncomingLinksTab items={updatedIncomingLinksList} />
-				{:else if activeTab === 'normative_references'}
-					<NormativeReferencesTab
-						taskId={task.id}
-						{taskResult}
-						articles={modalArticles}
-						normativeReferences={taskResult?.normative_references || []}
-						normativeRelations={taskResult?.normative_relations || []}
-						{ollamaActive}
-						onrefresh={() => onopendetail(task.id)}
-						{ondoublecheckllm}
-					/>
+				<!-- Modal Body (Scrollable) -->
+				<div class="p-6 space-y-6 overflow-y-auto flex-1">
+
+					<!-- Submit Feedback Message Alert -->
+					{#if submitMessage}
+						<div class="p-3.5 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs flex items-start gap-2 animate-in fade-in">
+							<CheckCircle2 class="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+							<div>
+								<strong class="font-bold block mb-0.5">Stato Sottomissione Server:</strong>
+								<span>{submitMessage}</span>
+							</div>
+						</div>
+					{/if}
+
+					<!-- Modal Sub-Tabs: Report | Articles | References | Versions | Changes -->
+					<div class="flex items-center gap-2 border-b border-[#E7DFD5] pb-2 overflow-x-auto">
+						<button
+							onclick={() => (activeTab = 'report')}
+							class="px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shrink-0 {activeTab === 'report' ? 'bg-[#7A2222] text-white shadow-2xs' : 'bg-[#FAF6F0] text-[#57534E] hover:bg-[#F5EBE6]'}"
+						>
+							<BarChart3 class="w-3.5 h-3.5 text-amber-500" /> Report & Sintesi
+						</button>
+
+						<button
+							onclick={() => (activeTab = 'articles')}
+							class="px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shrink-0 {activeTab === 'articles' ? 'bg-[#7A2222] text-white shadow-2xs' : 'bg-[#FAF6F0] text-[#57534E] hover:bg-[#F5EBE6]'}"
+						>
+							<BookOpen class="w-3.5 h-3.5" /> Articoli Estratti ({modalArticles.length})
+						</button>
+
+						<button
+							onclick={() => (activeTab = 'normative_references')}
+							class="px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shrink-0 {activeTab === 'normative_references' ? 'bg-[#7A2222] text-white shadow-2xs' : 'bg-sky-100/70 text-sky-900 border border-sky-300/80 hover:bg-sky-200/80'}"
+						>
+							<Sparkles class="w-3.5 h-3.5 text-sky-800" /> Rinvii & Relazioni Normative ({totalReferencesCount()})
+						</button>
+
+						{#if normativeChangesList.length > 0}
+							<button
+								onclick={() => (activeTab = 'changes')}
+								class="px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shrink-0 {activeTab === 'changes' ? 'bg-[#7A2222] text-white shadow-2xs' : 'bg-[#FAF6F0] text-[#57534E] hover:bg-[#F5EBE6]'}"
+							>
+								<Sparkles class="w-3.5 h-3.5" /> Modifiche Normative ({normativeChangesList.length})
+							</button>
+						{/if}
+
+						{#if linkedLawsList && linkedLawsList.length > 0}
+							<button
+								onclick={() => (activeTab = 'linked_laws')}
+								class="px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shrink-0 {activeTab === 'linked_laws' ? 'bg-[#7A2222] text-white shadow-2xs' : 'bg-amber-100/70 text-amber-950 border border-amber-300/80 hover:bg-amber-200/80'}"
+							>
+								<Link2 class="w-3.5 h-3.5 text-amber-800" /> Leggi & Riferimenti Connessi ({linkedLawsList.length})
+							</button>
+						{/if}
+
+						{#if updatedIncomingLinksList && updatedIncomingLinksList.length > 0}
+							<button
+								onclick={() => (activeTab = 'incoming_links')}
+								class="px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shrink-0 {activeTab === 'incoming_links' ? 'bg-amber-800 text-white shadow-2xs' : 'bg-amber-100/90 text-amber-950 border border-amber-300 hover:bg-amber-200'}"
+							>
+								<Sparkles class="w-3.5 h-3.5 text-amber-500" /> Link Aggiornati & Sanati ({updatedIncomingLinksList.length})
+							</button>
+						{/if}
+					</div>
+
+					{#if activeTab === 'report'}
+						<ReportTab
+							taskId={task.id}
+							taskStatus={task.status}
+							{taskResult}
+							articles={modalArticles}
+							{ollamaActive}
+							onstartollama={triggerAiBatchExtraction}
+							{ondoublecheckllm}
+							onselecttab={(tab) => (activeTab = tab)}
+						/>
+					{:else if activeTab === 'linked_laws'}
+						<LinkedLawsTab
+							taskId={task.id}
+							{taskResult}
+							articles={modalArticles}
+							normativeRelations={taskResult?.normative_relations || []}
+							{ollamaActive}
+							onrefresh={() => onopendetail(task.id)}
+							{linkedLawsList}
+							{linkedLawsAudit}
+							{downloadingLawsMap}
+							{tasksStore}
+							{handleArticleBadgeHover}
+							{handleArticleBadgeLeave}
+							{onexecutelaw}
+							{onopendetail}
+						/>
+					{:else if activeTab === 'incoming_links'}
+						<IncomingLinksTab items={updatedIncomingLinksList} />
+					{:else if activeTab === 'normative_references'}
+						<NormativeReferencesTab
+							taskId={task.id}
+							{taskResult}
+							articles={modalArticles}
+							normativeReferences={taskResult?.normative_references || []}
+							normativeRelations={taskResult?.normative_relations || []}
+							{ollamaActive}
+							onrefresh={() => onopendetail(task.id)}
+							{ondoublecheckllm}
+							bind:showLiveChatDrawer={showLiveChatDrawer}
+							bind:liveChatArticle={liveChatArticle}
+							bind:liveChatArticleText={liveChatArticleText}
+						/>
 				{:else if activeTab === 'articles'}
 				<div>
 					<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
@@ -498,7 +521,140 @@
 					</div>
 				</div>
 			</div>
+		</div>
 
+		<!-- Modale Chat AI Live (A Destra della Modale Principale) -->
+		{#if showLiveChatDrawer}
+			<div class="bg-[#FAF6F0] rounded-2xl w-1/2 max-h-[92vh] flex flex-col border-2 border-purple-500 shadow-2xl overflow-hidden min-w-0 transition-all duration-300 animate-in zoom-in-95">
+				<!-- Header Modale Destra (Vibrant Purple-Blue AI Gradient Banner) -->
+				<div class="p-4 bg-gradient-to-r from-purple-700 via-purple-600 to-indigo-700 flex items-center justify-between text-white shrink-0 shadow-md border-b border-purple-400/40">
+					<div class="flex items-center gap-3">
+						<div class="w-9 h-9 rounded-xl bg-white/15 border border-white/30 flex items-center justify-center text-white shadow-xs backdrop-blur-xs">
+							<MessageSquare class="w-5 h-5" />
+						</div>
+						<div class="space-y-0.5">
+							<h3 class="font-display text-base font-bold text-white flex items-center gap-2">
+								<span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping"></span>
+								💬 Modale Chat AI Live & Prompt Inspector
+							</h3>
+							<p class="text-xs text-purple-100 font-mono">
+								Articolo: <strong class="text-white font-bold">{liveChatArticle || 'Articolo'}</strong> | Modello: <span class="px-2 py-0.5 bg-purple-900/60 text-purple-100 rounded-md font-bold text-[11px] border border-purple-300/40">{selectedModel}</span>
+							</p>
+						</div>
+					</div>
+					<button onclick={() => (showLiveChatDrawer = false)} class="p-1.5 rounded-xl text-purple-200 hover:text-white hover:bg-white/10 font-bold transition-all cursor-pointer">
+						✕
+					</button>
+				</div>
+
+					<!-- Tab Switcher Navigation Modale Destra -->
+					<div class="px-4 py-2 bg-white border-b border-[#E7DFD5] flex items-center justify-between text-xs shrink-0 font-mono">
+						<div class="flex items-center gap-2">
+							<button
+								onclick={() => (liveChatActiveTab = 'chat')}
+								class="px-3 py-1.5 rounded-xl font-bold transition-all flex items-center gap-1.5 cursor-pointer
+									{liveChatActiveTab === 'chat' ? 'bg-gradient-to-r from-purple-700 to-indigo-700 text-white shadow-xs' : 'text-[#57534E] hover:text-[#1C1917] hover:bg-[#FAF6F0]'}"
+							>
+								💬 Stream Chat AI Live
+							</button>
+							<button
+								onclick={() => (liveChatActiveTab = 'prompt')}
+								class="px-3 py-1.5 rounded-xl font-bold transition-all flex items-center gap-1.5 cursor-pointer
+									{liveChatActiveTab === 'prompt' ? 'bg-gradient-to-r from-purple-700 to-indigo-700 text-white shadow-xs' : 'text-[#57534E] hover:text-[#1C1917] hover:bg-[#FAF6F0]'}"
+							>
+								📜 System Prompt (YAML)
+							</button>
+						</div>
+						{#if liveChatActiveTab === 'prompt'}
+							<button
+								onclick={copySystemPrompt}
+								class="px-2.5 py-1 bg-[#FAF6F0] hover:bg-[#F5EBE6] text-purple-900 rounded-xl text-[11px] font-bold transition-all border border-[#E7DFD5] shadow-2xs cursor-pointer"
+							>
+								{promptCopied ? '✓ Copiato!' : '📋 Copia Prompt'}
+							</button>
+						{/if}
+					</div>
+
+					<!-- Body Modale Destra -->
+					<div class="p-4 flex-1 overflow-y-auto space-y-3 text-xs select-text">
+						{#if liveChatActiveTab === 'chat'}
+							<!-- User Prompt Card (Testo Disposizione Inviato ad Ollama) -->
+							<div class="p-3.5 bg-white rounded-2xl border border-[#E7DFD5] text-[#1C1917] space-y-1.5 shadow-2xs">
+								<div class="text-[11px] text-[#78716C] font-bold uppercase tracking-wider flex items-center justify-between font-mono border-b border-[#F5EBE6] pb-1.5">
+									<span>📄 TESTO INVIATO AD OLLAMA (USER PROMPT)</span>
+									<span class="font-bold text-purple-900">{liveChatArticle || 'Articolo'}</span>
+								</div>
+								<pre class="text-xs text-[#1C1917] whitespace-pre-wrap font-serif leading-relaxed bg-[#FAF6F0] p-3 rounded-xl border border-[#E7DFD5] max-h-36 overflow-y-auto select-text shadow-inner">
+{liveChatArticleText}
+								</pre>
+							</div>
+
+							<!-- System Prompt Summary Card -->
+							<div class="p-3.5 bg-purple-50/90 rounded-2xl border border-purple-200 text-purple-950 space-y-1.5 shadow-2xs">
+								<div class="text-[11px] text-purple-800 font-bold uppercase tracking-wider flex items-center justify-between font-mono">
+									<span class="flex items-center gap-1 text-purple-900 font-bold">⚙️ SYSTEM PROMPT</span>
+									<button onclick={() => (liveChatActiveTab = 'prompt')} class="text-purple-700 underline font-bold hover:text-purple-900 cursor-pointer">
+										Integro →
+									</button>
+								</div>
+								<p class="text-[11px] text-purple-950 leading-relaxed font-mono whitespace-pre-wrap line-clamp-2">
+									Sei un componente di estrazione strutturata della normativa italiana. Identifica ESCLUSIVAMENTE le relazioni esplicitamente espresse nel testo dell'articolo {liveChatArticle || 'selezionato'}...
+								</p>
+							</div>
+
+							<!-- AI Stream Log Feed Card -->
+							<div class="p-4 bg-purple-50/80 rounded-2xl border border-purple-300 text-purple-950 space-y-3 shadow-md flex-1 flex flex-col justify-between">
+								<div class="flex items-center justify-between text-xs text-purple-950 font-bold uppercase tracking-wider border-b border-purple-200 pb-2">
+									<span class="flex items-center gap-2 font-display">
+										<span class="w-2.5 h-2.5 rounded-full bg-purple-600 animate-ping"></span>
+										🤖 STREAM LOG RISPOSTA AI
+									</span>
+									<span class="font-mono bg-purple-100 text-purple-950 px-2.5 py-0.5 rounded-lg border border-purple-300 text-xs font-bold">
+										⏱️ Live Stream Log
+									</span>
+								</div>
+
+								<div class="bg-white p-3.5 rounded-xl border border-purple-200 font-mono text-xs text-purple-950 leading-relaxed max-h-52 overflow-y-auto space-y-2 select-text shadow-inner flex-1">
+									{#if taskResult?.logs}
+										<pre class="whitespace-pre-wrap font-mono text-purple-950 text-xs leading-relaxed">{taskResult.logs}</pre>
+									{/if}
+									
+									<div class="pt-2 border-t border-purple-200 text-purple-900 flex items-center gap-2 font-bold animate-pulse">
+										<span>🤖 Ollama ({selectedModel}):</span>
+										<span class="text-purple-950 font-normal">Generazione grafo rinvii in corso...</span>
+									</div>
+
+									<div class="text-purple-800 flex items-center gap-2 font-mono text-xs">
+										<span class="w-2 h-2 rounded-full bg-purple-600 animate-ping"></span>
+										<span>[${new Date().toLocaleTimeString()}] ⏱️ Elaborazione attiva...</span>
+									</div>
+								</div>
+							</div>
+						{:else}
+							<!-- Full Untruncated System Prompt View -->
+							<div class="p-4 bg-white rounded-2xl border border-[#E7DFD5] space-y-3 shadow-2xs">
+								<div class="flex items-center justify-between text-xs text-purple-900 font-bold border-b border-[#E7DFD5] pb-2 font-mono">
+									<span>📜 System Prompt Integro (normative-relation-extraction-v1.yaml)</span>
+									<span class="font-mono text-[#78716C]">{FULL_SYSTEM_PROMPT_TEXT.length} caratteri</span>
+								</div>
+								<pre class="whitespace-pre-wrap font-mono text-xs text-[#1C1917] leading-relaxed bg-[#FAF6F0] p-4 rounded-xl border border-[#E7DFD5] overflow-x-auto max-h-[50vh] select-text">
+{FULL_SYSTEM_PROMPT_TEXT}
+								</pre>
+							</div>
+						{/if}
+					</div>
+
+					<!-- Footer Modale Destra -->
+					<div class="p-4 bg-white border-t border-[#E7DFD5] flex items-center justify-between text-xs shrink-0 shadow-2xs">
+						<span class="text-[#57534E] font-mono text-xs">
+							💡 Ispezione Live AI Attiva
+						</span>
+						<Button variant="outline" size="sm" class="text-[#1C1917] border-[#E7DFD5] hover:bg-[#FAF6F0] font-bold" onclick={() => (showLiveChatDrawer = false)}>
+							Chiudi Modale Chat
+						</Button>
+					</div>
+				</div>
+			{/if}
 		</div>
 	</div>
 {/if}

@@ -303,7 +303,8 @@ class NormattivaDownloader:
                         valid_to_str = parsed_ver.vigenza_end.isoformat() if parsed_ver.vigenza_end else None
                         if parsed_ver.vigenza_end:
                             last_vigenza_end = parsed_ver.vigenza_end.isoformat()
-
+                        ver_text = parsed_ver.testo or f"Art. {n}. Testo estratto da Normattiva."
+                        ver_cand = analyze_article_candidate(ver_text) if analyze_article_candidate else {"candidate_score": 0.0, "has_candidates": False, "matched_keywords": [], "matched_snippets": [], "recommended_action": "NO_RELATIONS"}
                         ver_item = {
                             "id": v_id,
                             "article_id": art_id,
@@ -311,13 +312,17 @@ class NormattivaDownloader:
                             "valid_from": valid_from_str,
                             "valid_to": valid_to_str,
                             "status": "IN_FORCE",
-                            "text": parsed_ver.testo or f"Art. {n}. Testo estratto da Normattiva.",
+                            "text": ver_text,
                             "source_act": act_title,
-                            "source_article": f"Art. {n}"
+                            "source_article": f"Art. {n}",
+                            "candidate_score": ver_cand["candidate_score"],
+                            "has_candidates": ver_cand["has_candidates"],
+                            "matched_keywords": ver_cand["matched_keywords"],
+                            "matched_snippets": ver_cand["matched_snippets"],
+                            "recommended_action": ver_cand["recommended_action"]
                         }
                         article_versions.append(ver_item)
                         versions_for_this_art.append(ver_item)
-
                         latest_rubrica = parsed_ver.rubrica or latest_rubrica
                         latest_text = parsed_ver.testo or latest_text
 
@@ -357,6 +362,7 @@ class NormattivaDownloader:
                     repeal_v_id = f"{art_id}-v{len(article_versions)+1}"
                     repeal_label = f"V{len(versions_for_this_art)+1} - Abrogazione (Abrogato{repeal_law_citation})"
                     repeal_text = f"Art. {n}.\n(Articolo abrogato{repeal_law_citation})."
+                    repeal_cand = analyze_article_candidate(repeal_text) if analyze_article_candidate else {"candidate_score": 0.0, "has_candidates": False, "matched_keywords": [], "matched_snippets": [], "recommended_action": "NO_RELATIONS"}
 
                     article_versions.append({
                         "id": repeal_v_id,
@@ -367,7 +373,12 @@ class NormattivaDownloader:
                         "status": "REPEALED",
                         "text": repeal_text,
                         "source_act": act_title,
-                        "source_article": f"Art. {n}"
+                        "source_article": f"Art. {n}",
+                        "candidate_score": repeal_cand["candidate_score"],
+                        "has_candidates": repeal_cand["has_candidates"],
+                        "matched_keywords": repeal_cand["matched_keywords"],
+                        "matched_snippets": repeal_cand["matched_snippets"],
+                        "recommended_action": repeal_cand["recommended_action"]
                     })
                 art_log += f"[{n_str}] ✅ Completato Art. {n}.\n"
 
@@ -495,24 +506,24 @@ class NormattivaDownloader:
                         laws_map[law_id].setdefault("target_version_labels", []).append(ver_display)
                         laws_map[law_id].setdefault("target_versions", []).append(ver_info)
 
-        # 1. Scan primary article texts ONLY if article is REPEALED or contains abrogation
+        # 1. Scan primary article texts
         for art in articles:
-            if art.get("status") == "REPEALED" or "ABROGAT" in str(art.get("text", "")).upper():
-                check_text_for_laws(art.get("text", ""), art.get("article", "Articolo"), is_repealed_context=True)
+            is_rep = art.get("status") == "REPEALED" or "ABROGAT" in str(art.get("text", "")).upper()
+            check_text_for_laws(art.get("text", ""), art.get("article", "Articolo"), is_repealed_context=is_rep)
 
-        # 2. Scan historical versions ONLY if version is REPEALED
+        # 2. Scan historical versions
         for ver in article_versions:
-            if ver.get("status") == "REPEALED" or "ABROGAT" in str(ver.get("version_label", "")).upper() or "ABROGAT" in str(ver.get("text", "")).upper():
-                art_ref = ver.get("source_article") or ver.get("article_id", "").split("-art-")[-1]
-                art_label = f"Art. {art_ref}" if not str(art_ref).startswith("Art.") else str(art_ref)
-                check_text_for_laws(ver.get("text", ""), art_label, ver.get("version_label"), ver.get("id"), is_repealed_context=True)
+            art_ref = ver.get("source_article") or ver.get("article_id", "").split("-art-")[-1]
+            art_label = f"Art. {art_ref}" if not str(art_ref).startswith("Art.") else str(art_ref)
+            is_rep = ver.get("status") == "REPEALED" or "ABROGAT" in str(ver.get("version_label", "")).upper() or "ABROGAT" in str(ver.get("text", "")).upper()
+            check_text_for_laws(ver.get("text", ""), art_label, ver.get("version_label"), ver.get("id"), is_repealed_context=is_rep)
 
-        # 3. Scan normative changes notes ONLY if abrogation related
+        # 3. Scan normative changes notes
         for chg in normative_changes:
             art_label = chg.get("target_article", "Articolo")
-            if "ABROGAT" in str(chg.get("notes", "")).upper() or "ABROGAT" in str(chg.get("source_act", "")).upper():
-                check_text_for_laws(chg.get("source_act", ""), art_label, is_repealed_context=True)
-                check_text_for_laws(chg.get("notes", ""), art_label, is_repealed_context=True)
+            is_rep = "ABROGAT" in str(chg.get("notes", "")).upper() or "ABROGAT" in str(chg.get("source_act", "")).upper()
+            check_text_for_laws(chg.get("source_act", ""), art_label, is_repealed_context=is_rep)
+            check_text_for_laws(chg.get("notes", ""), art_label, is_repealed_context=is_rep)
 
         linked_laws = list(laws_map.values())
 

@@ -217,7 +217,7 @@
 		{#if totalArticlesCount === 0}
 			<div class="mb-4 p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 font-medium flex items-center gap-2 shadow-2xs">
 				<AlertTriangle class="w-4 h-4 text-amber-800 shrink-0" />
-				<span>Nessun articolo o dato estratto finora. Fai clic sul pulsante <strong>"Avvia Esecuzione"</strong> in alto per scaricare gli articoli ed elaborare il report analitico.</span>
+				<span>Nessun articolo o dato estratto finora. Fai clic sul pulsante <strong>"Esegui"</strong> in basso a sinistra della scheda del task per scaricare gli articoli ed elaborare il report analitico.</span>
 			</div>
 		{/if}
 

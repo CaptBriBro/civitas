@@ -64,6 +64,21 @@ class CivitasServerClient:
         return []
 
     @staticmethod
+    async def fetch_available_generated_tasks(server_url: str) -> List[Dict[str, Any]]:
+        target = _get_base_url(server_url)
+        endpoint = f"{target}/tasks/available"
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                res = await client.get(endpoint)
+                if res.status_code == 200:
+                    data = res.json()
+                    return data.get("tasks", [])
+        except Exception as e:
+            print(f"Error fetching generated tasks from server: {e}")
+            return []
+        return []
+
+    @staticmethod
     async def submit_proposal(server_url: str, token: str, proposal_data: Dict[str, Any]) -> Dict[str, Any]:
         target = _get_base_url(server_url)
         effective_token = token if (token and token != "dev_token") else "dev-token-master"

@@ -1,15 +1,26 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { serverStatusStore, fetchServerStatus } from '$lib/stores/appState';
-	import { RefreshCw, Server, Key, User } from 'lucide-svelte';
+	import { resetAllTasks } from '$lib/stores/activitiesStore';
+	import { RefreshCw, Server, Key, User, RotateCcw, AlertTriangle, X } from 'lucide-svelte';
 	import Badge from '$lib/components/ui/Badge.svelte';
 
 	let loading = $state(false);
+	let showResetModal = $state(false);
+	let resetting = $state(false);
 
 	async function refresh() {
 		loading = true;
 		await fetchServerStatus();
 		loading = false;
+	}
+
+	async function confirmResetAll() {
+		resetting = true;
+		await resetAllTasks();
+		resetting = false;
+		showResetModal = false;
+		window.location.reload();
 	}
 
 	onMount(() => {
@@ -63,8 +74,18 @@
 		</button>
 	</div>
 
-	<!-- User Auth Status -->
+	<!-- User Auth Status & Reset Button -->
 	<div class="flex items-center gap-3">
+		<button
+			type="button"
+			onclick={() => (showResetModal = true)}
+			class="px-3 py-1.5 text-xs font-bold rounded-xl bg-rose-100 text-rose-950 border border-rose-300 hover:bg-rose-200 transition-all inline-flex items-center gap-1.5 cursor-pointer shadow-2xs active:scale-95"
+			title="Resetta l'intero database locale e ripristina le attività allo stato iniziale"
+		>
+			<RotateCcw class="w-3.5 h-3.5 text-rose-700" />
+			<span>Resetta Tutto</span>
+		</button>
+
 		{#if $serverStatusStore.has_token}
 			<Badge variant="green">
 				<User class="w-3.5 h-3.5 mr-1 inline text-emerald-800" />
@@ -79,5 +100,59 @@
 		</a>
 	</div>
 
-
 </header>
+
+<!-- SVELTE CONFIRMATION MODAL FOR RESET ALL -->
+{#if showResetModal}
+	<div class="fixed inset-0 z-50 bg-stone-900/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-200">
+		<div class="bg-white rounded-2xl border border-stone-200 shadow-2xl max-w-md w-full p-6 space-y-5 animate-in zoom-in-95 duration-200 relative">
+			<button
+				type="button"
+				onclick={() => (showResetModal = false)}
+				class="absolute top-4 right-4 text-stone-400 hover:text-stone-700 transition-colors p-1 rounded-lg hover:bg-stone-100 cursor-pointer"
+			>
+				<X class="w-5 h-5" />
+			</button>
+
+			<div class="flex items-center gap-3 text-rose-700">
+				<div class="p-3 bg-rose-100 rounded-xl border border-rose-200">
+					<AlertTriangle class="w-6 h-6 text-rose-700" />
+				</div>
+				<div>
+					<h3 class="font-bold text-stone-900 text-lg">Conferma Reset Completo</h3>
+					<p class="text-xs text-stone-500 font-medium">Questa azione non può essere annullata</p>
+				</div>
+			</div>
+
+			<p class="text-sm text-stone-600 leading-relaxed font-serif bg-rose-50/60 p-3.5 rounded-xl border border-rose-100">
+				Sei sicuro di voler <strong>resettare l'intero database locale</strong> e cancellare tutte le analisi effettuate e i dati salvati?
+				Tutte le attività torneranno allo stato iniziale (0%).
+			</p>
+
+			<div class="flex items-center justify-end gap-3 pt-2">
+				<button
+					type="button"
+					onclick={() => (showResetModal = false)}
+					disabled={resetting}
+					class="px-4 py-2 text-xs font-bold text-stone-600 hover:text-stone-900 hover:bg-stone-100 rounded-xl transition-all cursor-pointer border border-stone-200"
+				>
+					Annulla
+				</button>
+				<button
+					type="button"
+					onclick={confirmResetAll}
+					disabled={resetting}
+					class="px-4 py-2 text-xs font-bold bg-rose-700 text-white hover:bg-rose-800 rounded-xl transition-all cursor-pointer shadow-md inline-flex items-center gap-2 active:scale-95 disabled:opacity-50"
+				>
+					{#if resetting}
+						<RefreshCw class="w-3.5 h-3.5 animate-spin" />
+						Resettando...
+					{:else}
+						<RotateCcw class="w-3.5 h-3.5" />
+						Sì, Resetta Tutto
+					{/if}
+				</button>
+			</div>
+		</div>
+	</div>
+{/if}
