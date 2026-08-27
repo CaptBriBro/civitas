@@ -120,3 +120,15 @@ class NormattivaClient:
     def get_article_html(self, carica_params: str, urn: str) -> str:
         url = f"{self.base_url}/atto/caricaArticolo?{carica_params}"
         return self._get(url, urn=urn)
+
+    def get_act_updates(self, codice_redazionale: str, data_gazzetta: Union[date, str], urn: str) -> str:
+        cod, dgu = self.warmup(urn)
+        cod_redaz = codice_redazionale or cod
+        dgu_str = (data_gazzetta.isoformat() if hasattr(data_gazzetta, "isoformat") else str(data_gazzetta)) if data_gazzetta else dgu
+        url = (
+            f"{self.base_url}/do/atto/vediAggiornamentiAllAtto"
+            f"?atto.dataPubblicazioneGazzetta={dgu_str}"
+            f"&atto.codiceRedazionale={cod_redaz}"
+        )
+        return self._get(url, urn=urn)
+

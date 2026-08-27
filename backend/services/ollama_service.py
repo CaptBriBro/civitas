@@ -133,6 +133,38 @@ class OllamaService:
             return {"status": "error", "message": str(e)}
 
     @staticmethod
+    async def generate_chat(ollama_url: str, model: str, prompt: str, system_prompt: Optional[str] = None, timeout: float = 180.0) -> Dict[str, Any]:
+        url = ollama_url.rstrip("/")
+        payload = {
+            "model": model,
+            "prompt": prompt,
+            "stream": False
+        }
+        if system_prompt:
+            payload["system"] = system_prompt
+
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                res = await client.post(f"{url}/api/generate", json=payload)
+                if res.status_code == 200:
+                    try:
+                        data = res.json()
+                        return {
+                            "status": "success",
+                            "response": data.get("response", ""),
+                            "model": data.get("model", model),
+                            "total_duration_ms": round(data.get("total_duration", 0) / 1_000_000),
+                            "eval_count": data.get("eval_count", 0)
+                        }
+                    except Exception as parse_err:
+                        return {"status": "error", "message": f"Errore parsing JSON da Ollama: {str(parse_err)}. Risposta: {res.text[:200]}"}
+                return {"status": "error", "message": f"HTTP {res.status_code}: {res.text[:500]}"}
+        except httpx.TimeoutException:
+            return {"status": "error", "message": f"Timeout {timeout}s durante la generazione AI Engine."}
+        except Exception as e:
+            return {"status": "error", "message": str(e)}
+
+    @staticmethod
     def generate_chat_sync(ollama_url: str, model: str, prompt: str, system_prompt: Optional[str] = None, timeout: float = 180.0) -> Dict[str, Any]:
         import requests
         url = ollama_url.rstrip("/")
@@ -147,15 +179,18 @@ class OllamaService:
         try:
             res = requests.post(f"{url}/api/generate", json=payload, timeout=(10.0, timeout))
             if res.status_code == 200:
-                data = res.json()
-                return {
-                    "status": "success",
-                    "response": data.get("response", ""),
-                    "model": data.get("model", model),
-                    "total_duration_ms": round(data.get("total_duration", 0) / 1_000_000),
-                    "eval_count": data.get("eval_count", 0)
-                }
-            return {"status": "error", "message": f"HTTP {res.status_code}: {res.text}"}
+                try:
+                    data = res.json()
+                    return {
+                        "status": "success",
+                        "response": data.get("response", ""),
+                        "model": data.get("model", model),
+                        "total_duration_ms": round(data.get("total_duration", 0) / 1_000_000),
+                        "eval_count": data.get("eval_count", 0)
+                    }
+                except Exception as parse_err:
+                    return {"status": "error", "message": f"Errore parsing JSON da Ollama: {str(parse_err)}. Risposta: {res.text[:200]}"}
+            return {"status": "error", "message": f"HTTP {res.status_code}: {res.text[:500]}"}
         except requests.Timeout:
             return {"status": "error", "message": f"Timeout {timeout}s durante la generazione AI Engine."}
         except Exception as e:

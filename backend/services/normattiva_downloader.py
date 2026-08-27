@@ -207,7 +207,35 @@ class NormattivaDownloader:
                 if num_str.isdigit():
                     existing_art_map[int(num_str)] = ea
 
-            # Filter and resolve preamble vs Capo I article collisions
+            # Load dynamic structural filter from database if present
+            exclude_unit_path_pattern = None
+            include_unit_path_pattern = None
+            min_ordering = None
+            max_ordering = None
+
+            db_path = "/Users/beland/Documents/compai2/civitas_backend/civitas.db"
+            if os.path.exists(db_path):
+                try:
+                    conn = sqlite3.connect(db_path)
+                    cursor = conn.cursor()
+                    row = cursor.execute("SELECT result_data FROM civitas_generated_tasks WHERE id = ?", (task_id,)).fetchone()
+                    conn.close()
+                    if row and row[0]:
+                        import json
+                        data = json.loads(row[0])
+                        filt = data.get("structural_filter")
+                        if filt:
+                            exclude_unit_path_pattern = filt.get("exclude_unit_path_pattern")
+                            include_unit_path_pattern = filt.get("include_unit_path_pattern")
+                            min_ordering = filt.get("min_ordering")
+                            max_ordering = filt.get("max_ordering")
+                except Exception as e:
+                    print(f"Warning loading task metadata from DB: {e}")
+
+            # Fallback heuristics
+            is_preleggi = "preleggi" in task_id.lower() or "preleggi" in act_title.lower()
+            is_cc_not_preleggi = ("cc" in task_id.lower() or "codice civile" in act_title.lower()) and not is_preleggi
+
             seen_articles = {}
             for art_ref in article_refs:
                 num_clean = "".join(c for c in str(art_ref.numero) if c.isdigit())
@@ -216,6 +244,34 @@ class NormattivaDownloader:
                 n = int(num_clean)
                 if not (start_art <= n <= end_art):
                     continue
+
+                # Apply database-driven metadata filters first
+                unit_path_list = list(art_ref.unit_path) if art_ref.unit_path else []
+                if exclude_unit_path_pattern:
+                    if any(re.search(exclude_unit_path_pattern, p, re.IGNORECASE) for p in unit_path_list):
+                        continue
+                if include_unit_path_pattern:
+                    if not any(re.search(include_unit_path_pattern, p, re.IGNORECASE) for p in unit_path_list):
+                        continue
+                if min_ordering is not None:
+                    if art_ref.ordering < min_ordering:
+                        continue
+                if max_ordering is not None:
+                    if art_ref.ordering > max_ordering:
+                        continue
+
+                # Fallback to heuristics if no DB filters are defined
+                if not (exclude_unit_path_pattern or include_unit_path_pattern or min_ordering or max_ordering):
+                    is_header_preleggi = any(
+                        re.search(r"preleggi|disposizioni sulla legge in generale", p, re.IGNORECASE)
+                        for p in unit_path_list
+                    )
+                    if is_preleggi:
+                        if not (is_header_preleggi or art_ref.ordering <= 31):
+                            continue
+                    elif is_cc_not_preleggi:
+                        if is_header_preleggi or art_ref.ordering <= 31:
+                            continue
 
                 has_unit = bool(art_ref.unit_path and len(art_ref.unit_path) > 0)
                 if n in seen_articles:

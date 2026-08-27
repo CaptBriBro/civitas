@@ -96,6 +96,8 @@ def parse_tree(html: str) -> tuple[list[UnitRef], list[ArticleRef]]:
                     carica_params=params,
                 ))
                 continue
+            if not re.match(r"^art\.?\s*\d", label, re.IGNORECASE):
+                continue
             ordering += 1
             numero = re.sub(r"^art\.?\s*", "", label, flags=re.IGNORECASE).strip()
             idm = _ID_ARTICOLO_RE.search(params)
@@ -116,8 +118,20 @@ def parse_tree(html: str) -> tuple[list[UnitRef], list[ArticleRef]]:
 
 def _finalize_versions(articles: list[ArticleRef]) -> None:
     for art in articles:
+        main_version = next((v for v in art.versions if v.is_current), None)
         historical = [v for v in art.versions if not v.is_current]
-        if historical:
-            historical.sort(key=lambda v: v.version_order)
+        if not historical:
+            continue
+
+        historical.sort(key=lambda v: v.version_order)
+        
+        if main_version:
+            main_version.version_label = "vigente"
+            main_version.version_order = 9999
+            main_version.is_current = True
+            for h in historical:
+                h.is_current = False
+            art.versions = historical + [main_version]
+        else:
             historical[-1].is_current = True
             art.versions = historical

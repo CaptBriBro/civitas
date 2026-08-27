@@ -6,6 +6,7 @@ Copiato e adattato dai servizi di civitas_engine per l'esecuzione autonoma lato 
 from .normattiva_client import NormattivaClient, NormattivaError
 from .tree_parser import parse_tree
 from .article_parser import parse_html
+from .act_updates_parser import ActUpdateEntry, parse_act_updates_html
 from .schema import ArticleRef, UnitRef, VersionRef, ParsedVersion
 from .enums import RawFormat, ProvisionType, ArticleStatus
 
@@ -14,6 +15,8 @@ __all__ = [
     "NormattivaError",
     "parse_tree",
     "parse_html",
+    "ActUpdateEntry",
+    "parse_act_updates_html",
     "ArticleRef",
     "UnitRef",
     "VersionRef",
