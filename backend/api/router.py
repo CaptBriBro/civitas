@@ -645,6 +645,120 @@ async def submit_proposal(proposal_id: str, token: Optional[str] = None, session
     else:
         raise HTTPException(status_code=400, detail=f"Errore sottomissione server Civitas: {res.get('error')}")
 
+@api_router.get("/proposals/remote")
+async def list_remote_proposals(session: Session = Depends(get_session)):
+    """Fetch proposals directly from civitas_backend with supporters, consensus and statuses."""
+    settings_repo = SettingsRepository(session)
+    s = settings_repo.get()
+    target_url = s.target_civitas_url or "http://localhost:8030"
+    remote_props = await CivitasServerClient.fetch_server_proposals(target_url)
+    return {"items": remote_props, "count": len(remote_props)}
+
+@api_router.get("/proposals/{proposal_id}/compare/{other_id}")
+async def compare_proposals(proposal_id: str, other_id: str, session: Session = Depends(get_session)):
+    """Confronta due proposte (remote o locali) evidenziando consensus, sovrapposizioni e differenze."""
+    settings_repo = SettingsRepository(session)
+    proposal_repo = ProposalRepository(session)
+    s = settings_repo.get()
+    target_url = s.target_civitas_url or "http://localhost:8030"
+
+    p_a = proposal_repo.get_by_id(proposal_id)
+    p_b = proposal_repo.get_by_id(other_id)
+
+    # If both proposals have server_proposal_id, attempt server-side compare
+    server_id_a = p_a.server_proposal_id if p_a and p_a.server_proposal_id else proposal_id
+    server_id_b = p_b.server_proposal_id if p_b and p_b.server_proposal_id else other_id
+
+    if server_id_a and server_id_b:
+        remote_comp = await CivitasServerClient.compare_proposals(target_url, server_id_a, server_id_b)
+        if remote_comp:
+            return remote_comp
+
+    if not p_a or not p_b:
+        raise HTTPException(status_code=404, detail="Impossibile trovare entrambe le proposte per il confronto.")
+
+    # Local comparison fallback
+    import json
+    def safe_parse(val):
+        if not val:
+            return {}
+        if isinstance(val, (dict, list)):
+            return val
+        try:
+            return json.loads(val)
+        except Exception:
+            return {}
+
+    patch_a = safe_parse(p_a.patch_json)
+    patch_b = safe_parse(p_b.patch_json)
+
+    def extract_rels(p_obj):
+        rels = []
+        if isinstance(p_obj, dict):
+            for k in ["relations", "normative_relations", "linked_laws"]:
+                if isinstance(p_obj.get(k), list):
+                    rels.extend(p_obj[k])
+            if "articles" in p_obj and isinstance(p_obj["articles"], list):
+                for art in p_obj["articles"]:
+                    if isinstance(art, dict) and "relations" in art and isinstance(art["relations"], list):
+                        rels.extend(art["relations"])
+        elif isinstance(p_obj, list):
+            for item in p_obj:
+                if isinstance(item, dict):
+                    if item.get("path") in ["/relations", "/normative_relations"]:
+                        val = item.get("value")
+                        if isinstance(val, list):
+                            rels.extend(val)
+        return rels
+
+    rels_a = extract_rels(patch_a)
+    rels_b = extract_rels(patch_b)
+
+    def rel_sig(r):
+        return (
+            str(r.get("source_article") or r.get("source_id") or ""),
+            str(r.get("target_article") or r.get("target_id") or r.get("title") or ""),
+            str(r.get("family") or r.get("relation_type") or "")
+        )
+
+    map_a = {rel_sig(r): r for r in rels_a}
+    map_b = {rel_sig(r): r for r in rels_b}
+
+    common_keys = set(map_a.keys()) & set(map_b.keys())
+    common_rels = [map_a[k] for k in common_keys]
+    diff_a = [map_a[k] for k in map_a if k not in common_keys]
+    diff_b = [map_b[k] for k in map_b if k not in common_keys]
+
+    total_unique = max(1, len(set(map_a.keys()) | set(map_b.keys())))
+    consensus_score = round(len(common_keys) / total_unique, 2) if (len(map_a) > 0 or len(map_b) > 0) else 1.0
+
+    return {
+        "proposal_a": {
+            "id": p_a.id,
+            "title": p_a.title,
+            "status": p_a.status,
+            "target_id": p_a.target_id,
+            "supporters": 1
+        },
+        "proposal_b": {
+            "id": p_b.id,
+            "title": p_b.title,
+            "status": p_b.status,
+            "target_id": p_b.target_id,
+            "supporters": 1
+        },
+        "relationship": "ALTERNATIVE" if consensus_score < 1.0 else "DUPLICATE",
+        "consensus_score": consensus_score,
+        "is_identical": consensus_score == 1.0,
+        "common_operations_count": len(common_rels),
+        "differences_count": len(diff_a) + len(diff_b),
+        "common_relations": common_rels,
+        "exclusive_to_a": diff_a,
+        "exclusive_to_b": diff_b
+    }
+
+
+
 # Ollama endpoints
 @api_router.get("/ollama/status")
 async def get_ollama_status(session: Session = Depends(get_session)):

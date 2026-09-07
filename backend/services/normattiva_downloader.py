@@ -611,6 +611,170 @@ class NormattivaDownloader:
         article_versions = []
         normative_changes = []
 
+        # Fallback di acquisizione locale dal dump Normattiva in civitas_engine/civitas.db.
+        engine_db_path = os.environ.get("CIVITAS_ENGINE_DB") or os.path.abspath(
+            os.path.join(os.path.dirname(__file__), "../../../civitas_engine/civitas.db")
+        )
+        if not os.path.exists(engine_db_path):
+            alt_path = "/Users/beland/Documents/compai2/civitas_engine/civitas.db"
+            if os.path.exists(alt_path):
+                engine_db_path = alt_path
+
+        if os.path.exists(engine_db_path) and not task_id.startswith("task-law-"):
+            try:
+                conn = sqlite3.connect(engine_db_path)
+                cursor = conn.cursor()
+
+                is_preleggi = "preleggi" in task_id.lower() or "preleggi" in code_name.lower()
+                is_cc_lib1 = "lib1" in task_id.lower() or "libro i" in code_name.lower()
+
+                if is_preleggi:
+                    query = """
+                        SELECT a.numero, a.rubrica, v.testo, v.vigenza_start, v.vigenza_end, v.version_label
+                        FROM civitas_article a
+                        JOIN civitas_legal_act act ON act.id = a.legal_act_id
+                        LEFT JOIN civitas_article_version v ON v.article_id = a.id
+                        WHERE (act.titolo LIKE '%Codice Civile%' OR act.urn LIKE '%1942-03-16;262%')
+                          AND a.ordering BETWEEN 3 AND 33
+                          AND v.testo IS NOT NULL AND LENGTH(v.testo) > 5
+                        ORDER BY a.ordering, v.vigenza_start
+                    """
+                    rows = cursor.execute(query).fetchall()
+                elif is_cc_lib1:
+                    query = """
+                        SELECT a.numero, a.rubrica, v.testo, v.vigenza_start, v.vigenza_end, v.version_label
+                        FROM civitas_article a
+                        JOIN civitas_legal_act act ON act.id = a.legal_act_id
+                        LEFT JOIN civitas_article_version v ON v.article_id = a.id
+                        WHERE (act.titolo LIKE '%Codice Civile%' OR act.urn LIKE '%1942-03-16;262%')
+                          AND a.ordering >= 34
+                          AND v.testo IS NOT NULL AND LENGTH(v.testo) > 5
+                        ORDER BY a.ordering, v.vigenza_start
+                    """
+                    rows = cursor.execute(query).fetchall()
+                else:
+                    act_pattern = "%Codice Civile%" if "cc" in task_id else ("%Codice Penale%" if "cp" in task_id else "%Costituzione%")
+                    query = """
+                        SELECT a.numero, a.rubrica, v.testo, v.vigenza_start, v.vigenza_end, v.version_label
+                        FROM civitas_article a
+                        JOIN civitas_legal_act act ON act.id = a.legal_act_id
+                        LEFT JOIN civitas_article_version v ON v.article_id = a.id
+                        WHERE (act.titolo LIKE ? OR act.urn LIKE ?) AND v.testo IS NOT NULL AND LENGTH(v.testo) > 5
+                        ORDER BY a.numero, v.vigenza_start
+                    """
+                    rows = cursor.execute(query, (act_pattern, act_pattern)).fetchall()
+                conn.close()
+
+                from collections import defaultdict
+                art_versions_map = defaultdict(list)
+                for num_str, rub, txt, v_start, v_end, v_label in rows:
+                    num_clean = "".join(c for c in str(num_str) if c.isdigit())
+                    if num_clean:
+                        n = int(num_clean)
+                        if start_art <= n <= end_art:
+                            art_versions_map[n].append((rub, txt, v_start, v_end, v_label))
+
+                default_start = "1942-04-21" if "cc" in task_id else ("1930-10-26" if "cp" in task_id else "1948-01-01")
+
+                for n in range(start_art, end_art + 1):
+                    art_id = f"{task_id}-art-{n}"
+                    versions_data = art_versions_map.get(n, [])
+
+                    if versions_data:
+                        first_rub = (versions_data[0][0] or f"Articolo {n}").strip()
+                        first_txt = (versions_data[0][1] or "").strip()
+
+                        is_abrogated = False
+                        abrogation_date = None
+                        for vrub, vtxt, vs, ve, _ in versions_data:
+                            vtxt_up = (vtxt or "").upper()
+                            vrub_up = (vrub or "").upper()
+                            if "ABROGATO" in vtxt_up or "ABROGATA" in vtxt_up or "ABROGATO" in vrub_up:
+                                is_abrogated = True
+                                abrogation_date = vs or ve or "1975-09-20"
+                            if ve and str(ve) < "2026-01-01" and not is_abrogated:
+                                is_abrogated = True
+                                abrogation_date = str(ve)
+
+                        status = "REPEALED" if is_abrogated else "IN_FORCE"
+
+                        for vidx, (vrub, vtxt, vs, ve, vlabel) in enumerate(versions_data):
+                            v_id = f"{art_id}-v{vidx + 1}"
+                            v_text = (vtxt or "").strip()
+                            v_abr = "ABROGATO" in v_text.upper() or "ABROGATA" in v_text.upper()
+                            v_status = "REPEALED" if v_abr else "IN_FORCE"
+
+                            v_end = ve
+                            if v_status == "IN_FORCE" and is_abrogated and vidx == len(versions_data) - 1:
+                                v_end = abrogation_date
+
+                            article_versions.append({
+                                "id": v_id,
+                                "article_id": art_id,
+                                "version_label": vlabel or f"V{vidx + 1}" + (" (Vigente)" if v_status == "IN_FORCE" else " (Abrogato)"),
+                                "valid_from": vs or default_start,
+                                "valid_to": v_end,
+                                "status": v_status,
+                                "text": v_text or f"Art. {n}. Disposizione del {code_name}.",
+                                "source_act": code_name,
+                                "source_article": f"Art. {n}"
+                            })
+
+                        if is_abrogated:
+                            has_repealed = any("ABROGATO" in (vt or "").upper() or "ABROGATA" in (vt or "").upper() for _, vt, _, _, _ in versions_data)
+                            if not has_repealed:
+                                abrg_date = abrogation_date or "1975-09-20"
+                                abrg_v_id = f"{art_id}-v{len(versions_data) + 1}"
+                                article_versions.append({
+                                    "id": abrg_v_id,
+                                    "article_id": art_id,
+                                    "version_label": f"V{len(versions_data) + 1} (Abrogato)",
+                                    "valid_from": abrg_date,
+                                    "valid_to": None,
+                                    "status": "REPEALED",
+                                    "text": "((ARTICOLO ABROGATO))",
+                                    "source_act": code_name,
+                                    "source_article": f"Art. {n}"
+                                })
+                                normative_changes.append({
+                                    "id": f"nc-{art_id}-repeal",
+                                    "change_type": "REPEAL",
+                                    "target_act": code_name,
+                                    "target_article": f"Art. {n}",
+                                    "effective_from": abrg_date,
+                                    "previous_version_id": f"{art_id}-v{len(versions_data)}",
+                                    "resulting_version_id": abrg_v_id,
+                                    "notes": f"Abrogazione dell'Art. {n} rilevata dal corpus Normattiva"
+                                })
+
+                        latest_text = first_txt
+                    else:
+                        first_rub = f"Articolo {n} del {code_name}"
+                        latest_text = f"Art. {n}. Disposizione del {code_name}."
+                        status = "IN_FORCE"
+                        article_versions.append({
+                            "id": f"{art_id}-v1",
+                            "article_id": art_id,
+                            "version_label": "V1 (Vigente)",
+                            "valid_from": default_start,
+                            "valid_to": None,
+                            "status": "IN_FORCE",
+                            "text": latest_text,
+                            "source_act": code_name,
+                            "source_article": f"Art. {n}"
+                        })
+
+                    articles.append({
+                        "id": art_id,
+                        "code": task_id,
+                        "article": f"Art. {n}",
+                        "rubrica": first_rub,
+                        "text": latest_text,
+                        "status": status
+                    })
+            except Exception as e:
+                print(f"Engine DB fallback error: {e}")
+
         # Dynamic article generation for external linked laws without hardcoded max limits
         if len(articles) == 0 and task_id.startswith("task-law-"):
             default_start = "1995-05-31" if "1995" in code_name else "1975-05-19" if "1975" in code_name else "1944-09-14"

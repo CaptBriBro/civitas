@@ -135,5 +135,33 @@ class CivitasServerClient:
             return None
         return None
 
+    @staticmethod
+    async def fetch_server_proposals(server_url: str) -> List[Dict[str, Any]]:
+        """Fetch all proposals from Civitas Server with supporters and status."""
+        target = _get_base_url(server_url)
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                res = await client.get(f"{target}/proposals")
+                if res.status_code == 200:
+                    data = res.json()
+                    return data.get("items", [])
+        except Exception:
+            return []
+        return []
+
+    @staticmethod
+    async def compare_proposals(server_url: str, proposal_a_id: str, proposal_b_id: str) -> Optional[Dict[str, Any]]:
+        """Compare two proposals on Civitas Server (consensus, differences, broken links/relations)."""
+        target = _get_base_url(server_url)
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                res = await client.get(f"{target}/proposals/{proposal_a_id}/compare/{proposal_b_id}")
+                if res.status_code == 200:
+                    return res.json()
+        except Exception:
+            return None
+        return None
+
+
 
 
